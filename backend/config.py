@@ -24,6 +24,7 @@ class Settings(BaseSettings):
     LOCAL_LLM_MODEL: str = "gemma-3-4b-it"
     LOCAL_LLM_API_KEY: str = "local"
     LOCAL_TIMEOUT_SECONDS: float = 60.0
+    LOCAL_REASONING_EFFORT: str = "none"  # empty = do not send the field
 
     # Optional zero-bloat alesha-pro/llm.asm binary hook (~14KB pure x86-64 NASM ELF)
     USE_LLM_ASM: bool = False
