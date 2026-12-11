@@ -5,7 +5,7 @@ A local-first AI privacy gateway built for AMD x86-64 Linux laptops. Exposes a d
 ## Architecture: 5-Step Local-First Sandwich Air-Gap
 
 1. **Local MCP & Tool Layer (`backend/mcp/`)** — Extracts `.pdf`/`.txt`/`.md` via PyMuPDF (`fitz`), chunks into ~400-token windows, and searches in-memory using `numpy` cosine similarity + local Gemma Embeddings (with deterministic TF-IDF hashing fallback).
-2. **Instant Routing (`backend/router/kev_router.py`)** — Calls local `kev` (falling back automatically to `LOCAL_LLM_URL` JSON mode) to detect PII and route to `LOCAL_ONLY`, `CLOUD_FAST`, or `CLOUD_HEAVY`.
+2. **Instant Routing (`backend/router/kev_router.py`)** — Asks a local [Kev](https://github.com/jaredpalmer/kev) server (falling back to `LOCAL_LLM_URL` JSON mode, then keyword rules) to route to `LOCAL_ONLY`, `CLOUD_FAST`, or `CLOUD_HEAVY`.
 3. **Top Bread — Local Scrub & Compress (`backend/engines/local_client.py`)** — Strips PII and personal stylometry, compressing local context into a minimal generic reasoning query via `llm.asm/qwen3-inference` (optional, `USE_LLM_ASM=true`) or local Gemma 4B (`LOCAL_LLM_URL`).
 4. **Blind Cloud Reasoning (`backend/engines/cloud_client.py`)** — Sends **only** the scrubbed query to `CLOUD_FAST` or `CLOUD_HEAVY` under a strict 15-second `httpx` timeout watchdog, falling back cleanly to local generation if the cloud times out.
 5. **Bottom Bread — Local Re-Hydration (`backend/router/sandwich.py`)** — Merges the cloud's generic reasoning with private local MCP context on-device and attaches a full `privacy_inspector` audit trace.
@@ -28,6 +28,26 @@ cd frontend
 npm install
 npm run dev
 ```
+
+### Decision model (`:8009`)
+Run [Kev-0.8B](https://github.com/jaredpalmer/kev) outside this repo. Needs [uv](https://docs.astral.sh/uv/) and downloads about 2 GB. These steps install CPU-only PyTorch (Linux); on a GPU or Mac, follow Kev's README instead.
+```bash
+git clone --depth 1 https://github.com/jaredpalmer/kev.git
+cd kev
+uv venv --python 3.13 .venv
+uv pip install --python .venv/bin/python "torch>=2.6,<2.9" --index-url https://download.pytorch.org/whl/cpu
+uv pip install --python .venv/bin/python -e ".[serve]"
+.venv/bin/python -m kev.serve --run jaredpalmer/kev-0.8b --port 8009
+```
+If you already have a `backend/.env`, update its `KEV_*` lines from `.env.example`.
+
+Measured on 59 labelled tasks (`router_eval/`), 16-core CPU, no GPU:
+
+| Router | Right lane | Cloud task kept local | Median latency |
+| --- | --- | --- | --- |
+| Keyword rules | 44% | 27 of 38 | instant |
+| Kev-0.8B, `choice` | 46% | 7 of 38 | 1.5 s |
+| Kev-0.8B, `rubric` (default) | 66% | 15 of 38 | 2.6 s |
 
 ## API Endpoints
 

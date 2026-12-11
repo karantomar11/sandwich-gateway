@@ -40,7 +40,8 @@ class Settings(BaseSettings):
 
     # Local Instant Decision Router (jaredpalmer/kev via /v1/systemone)
     KEV_URL: str = "http://127.0.0.1:8009/v1/systemone"
-    KEV_MODEL: str = "jaredpalmer/kev-4b"
+    KEV_MODEL: str = "kev-latest"  # a label; the server's --run flag picks the weights
+    KEV_STRATEGY: Literal["choice", "rubric"] = "rubric"
     KEV_TIMEOUT_SECONDS: float = 5.0
 
     # Cloud Transport: "api" (OpenAI/Gemini API) or "bridge" (Zero-API Chrome Extension queue)

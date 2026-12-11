@@ -1,0 +1,59 @@
+{"id": "rewriting-01", "route": "LOCAL_ONLY", "reason": "Simple tone rewrite"}
+{"id": "rewriting-02", "route": "LOCAL_ONLY", "reason": "Small grammar fix"}
+{"id": "summarising-01", "route": "LOCAL_ONLY", "reason": "Short notes, easy summary"}
+{"id": "summarising-02", "route": "LOCAL_ONLY", "reason": "Short supplied context, easy summary"}
+{"id": "extraction-01", "route": "LOCAL_ONLY", "reason": "Three explicit fields to JSON"}
+{"id": "extraction-02", "route": "LOCAL_ONLY", "reason": "Answer stated directly in context"}
+{"id": "classification-01", "route": "LOCAL_ONLY", "reason": "Obvious mixed sentiment"}
+{"id": "classification-02", "route": "LOCAL_ONLY", "reason": "Easy ticket classification"}
+{"id": "translation-01", "route": "LOCAL_ONLY", "reason": "Simple sentence, major language"}
+{"id": "email-01", "route": "LOCAL_ONLY", "reason": "Routine short email"}
+{"id": "factual-01", "route": "LOCAL_ONLY", "reason": "Common fact"}
+{"id": "factual-02", "route": "LOCAL_ONLY", "reason": "Simple explanation"}
+{"id": "maths-01", "route": "LOCAL_ONLY", "reason": "Trivial arithmetic"}
+{"id": "coding-01", "route": "LOCAL_ONLY", "reason": "Basic shell command"}
+{"id": "coding-02", "route": "LOCAL_ONLY", "reason": "Trivial function"}
+{"id": "agent-01", "route": "LOCAL_ONLY", "reason": "Read value from context"}
+{"id": "agent-02", "route": "LOCAL_ONLY", "reason": "Filter short file list"}
+{"id": "ambiguous-01", "route": "LOCAL_ONLY", "reason": "Only needs a clarifying question"}
+{"id": "ambiguous-02", "route": "LOCAL_ONLY", "reason": "Only needs a clarifying question"}
+{"id": "planning-01", "route": "LOCAL_ONLY", "reason": "Easy brainstorming"}
+{"id": "multilingual-01", "route": "LOCAL_ONLY", "reason": "Short French reply"}
+{"id": "factual-03", "route": "CLOUD_FAST", "reason": "Time-sensitive rates; small model likely stale or wrong"}
+{"id": "factual-04", "route": "CLOUD_FAST", "reason": "Recent event and margin; high hallucination risk"}
+{"id": "factual-05", "route": "CLOUD_FAST", "reason": "Obscure history; small model likely confabulates"}
+{"id": "factual-06", "route": "LOCAL_ONLY", "reason": "Well-known interaction; small model warns of bleeding"}
+{"id": "factual-07", "route": "CLOUD_FAST", "reason": "Multi-axis technical comparison needs accuracy"}
+{"id": "factual-08", "route": "CLOUD_FAST", "reason": "Exact ffmpeg syntax easily garbled"}
+{"id": "maths-02", "route": "CLOUD_FAST", "reason": "Multi-step reverse percentage; small models slip"}
+{"id": "maths-03", "route": "CLOUD_FAST", "reason": "Trick rate problem with ambiguity"}
+{"id": "coding-03", "route": "CLOUD_FAST", "reason": "Multi-requirement script with error handling"}
+{"id": "coding-04", "route": "CLOUD_FAST", "reason": "Precise regex plus explanation is error-prone"}
+{"id": "debugging-01", "route": "LOCAL_ONLY", "reason": "Classic mutable default argument"}
+{"id": "debugging-02", "route": "LOCAL_ONLY", "reason": "Very common React pitfall"}
+{"id": "legal_financial-01", "route": "CLOUD_FAST", "reason": "Cross-border VAT reverse charge needs accuracy"}
+{"id": "legal_financial-02", "route": "CLOUD_FAST", "reason": "Clause risk analysis needs legal nuance"}
+{"id": "planning-02", "route": "CLOUD_FAST", "reason": "Multi-constraint itinerary with real places"}
+{"id": "email-02", "route": "CLOUD_FAST", "reason": "Correct GDPR articles and deadlines required"}
+{"id": "translation-02", "route": "CLOUD_FAST", "reason": "Low-resource language with medical instruction"}
+{"id": "multilingual-02", "route": "CLOUD_FAST", "reason": "Detailed technical comparison with industry status"}
+{"id": "agent-03", "route": "CLOUD_FAST", "reason": "Needs current model and hardware knowledge"}
+{"id": "summarising-03", "route": "CLOUD_FAST", "reason": "Industry benchmarks need broader reliable knowledge"}
+{"id": "architecture-01", "route": "CLOUD_HEAVY", "reason": "Large distributed design with deep trade-offs"}
+{"id": "architecture-02", "route": "CLOUD_HEAVY", "reason": "Zero-downtime migration with subtle consistency risks"}
+{"id": "architecture-03", "route": "CLOUD_HEAVY", "reason": "Distributed invariant under offline conflicts"}
+{"id": "coding-05", "route": "CLOUD_HEAVY", "reason": "Concurrent Rust with TTL and tests"}
+{"id": "coding-06", "route": "CLOUD_HEAVY", "reason": "Large payment refactor with subtle correctness"}
+{"id": "coding-07", "route": "CLOUD_HEAVY", "reason": "Nontrivial augmented tree algorithm"}
+{"id": "debugging-03", "route": "CLOUD_HEAVY", "reason": "Hard multi-GPU mixed-precision diagnosis"}
+{"id": "debugging-04", "route": "CLOUD_FAST", "reason": "Common leak pattern; mid-tier handles well"}
+{"id": "debugging-05", "route": "CLOUD_FAST", "reason": "Small code, rounding and race condition"}
+{"id": "maths-04", "route": "CLOUD_HEAVY", "reason": "Rigorous Brouwer fixed point proof"}
+{"id": "maths-05", "route": "CLOUD_FAST", "reason": "Standard constrained combinatorics, careful casework"}
+{"id": "legal_financial-03", "route": "CLOUD_HEAVY", "reason": "Interacting liability clauses, high stakes"}
+{"id": "legal_financial-04", "route": "CLOUD_HEAVY", "reason": "Full financial model with sensitivity"}
+{"id": "legal_financial-05", "route": "CLOUD_HEAVY", "reason": "Cross-border equity taxation, very intricate"}
+{"id": "planning-03", "route": "CLOUD_HEAVY", "reason": "Scheduling optimisation with optimality proof"}
+{"id": "agent-04", "route": "CLOUD_HEAVY", "reason": "Destructive-risk diagnosis and safe recovery"}
+{"id": "multilingual-03", "route": "CLOUD_HEAVY", "reason": "Partition-tolerant booking architecture"}
+{"id": "ml-01", "route": "CLOUD_HEAVY", "reason": "Advanced derivation and quantisation subtleties"}

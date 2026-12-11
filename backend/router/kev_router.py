@@ -10,6 +10,7 @@ import httpx
 
 from config import settings
 from engines.local_client import local_client, parse_llm_json
+from router.systemone import build_request, load_questions, read_answers
 from schemas import KevDecision, RouteLane
 
 logger = logging.getLogger(__name__)
@@ -170,92 +171,35 @@ def _detect_pii_labels(text: str) -> list[str]:
     return entities
 
 
-def parse_systemone_response(
-    payload: dict[str, Any],
-    combined_text: str = "",
-) -> KevDecision | None:
-    """Parse a `jaredpalmer/kev` `/v1/systemone` response into a KevDecision."""
-    answers = payload.get("answers")
-    if not isinstance(answers, dict):
-        return None
+async def _ask_kev(raw_prompt: str, local_context: str) -> KevDecision:
+    """Ask a Kev server which lane to use. Raises on any request or reply problem."""
+    strategy = settings.KEV_STRATEGY
+    body = build_request(raw_prompt, local_context, load_questions(strategy), settings.KEV_MODEL)
+    async with httpx.AsyncClient(timeout=settings.KEV_TIMEOUT_SECONDS) as client:
+        resp = await client.post(settings.KEV_URL, json=body)
+        resp.raise_for_status()
+        answer = read_answers(resp.json(), strategy)
 
-    route_ans = answers.get("route", {})
-    pii_ans = answers.get("has_pii", {})
-
-    raw_choice = str(route_ans.get("choice", "LOCAL_ONLY")).strip().upper()
-    route: RouteLane = raw_choice if raw_choice in VALID_ROUTES else "LOCAL_ONLY"  # type: ignore[assignment]
-
-    pii_prob = float(pii_ans.get("noul", 0.0) or 0.0)
-    regex_entities = _detect_pii_labels(combined_text)
-    has_pii = pii_prob >= 0.5 or bool(regex_entities)
-    pii_entities = regex_entities or (["SENSITIVE_PII"] if has_pii else [])
-
-    try:
-        confidence = float(route_ans.get("confidence", 0.85))
-    except (TypeError, ValueError):
-        confidence = 0.85
-    confidence = max(0.0, min(1.0, round(confidence, 3)))
-
-    reason_map = {
-        "LOCAL_ONLY": f"kev ({settings.KEV_MODEL}) single-pass decision: routine/local task — 100% on-device ($0, zero egress).",
-        "CLOUD_FAST": f"kev ({settings.KEV_MODEL}) single-pass decision: moderate synthesis — scrubbed locally and routed to Cloud Fast.",
-        "CLOUD_HEAVY": f"kev ({settings.KEV_MODEL}) single-pass decision: complex reasoning — scrubbed locally and routed to Cloud Heavy.",
-    }
+    # PII: Kev's yes/no answer, with entity labels from the regexes.
+    entities = _detect_pii_labels(f"{raw_prompt}\n{local_context[:2000]}")
+    has_pii = answer.pop("pii_probability") >= 0.5 or bool(entities)
     return KevDecision(
-        route=route,
         has_pii=has_pii,
-        pii_entities=pii_entities,
-        reason=reason_map[route],
-        confidence=confidence,
+        pii_entities=entities or (["SENSITIVE_PII"] if has_pii else []),
+        **answer,
     )
 
 
 async def evaluate_route(raw_prompt: str, local_context: str = "") -> KevDecision:
-    """Call local `jaredpalmer/kev` (/v1/systemone), falling back to LOCAL_LLM_URL JSON mode."""
-    combined_state = f"USER PROMPT:\n{raw_prompt}"
-    if local_context:
-        combined_state += f"\n\nLOCAL CONTEXT:\n{local_context[:2000]}"
-
-    # 1. Primary: `jaredpalmer/kev` System One single-forward-pass decision API
-    systemone_payload = {
-        "model": settings.KEV_MODEL,
-        "state": combined_state,
-        "questions": {
-            "has_pii": {
-                "type": "noul",
-                "instructions": (
-                    "Does this prompt or context contain personal, confidential, or identifying "
-                    "information (names, emails, phone numbers, financial amounts, contracts, or internal specs)?"
-                ),
-            },
-            "route": {
-                "type": "choice",
-                "instructions": "Select the optimal compute lane for this request.",
-                "criteria": {
-                    "LOCAL_ONLY": "Routine drafting (emails, replies, formatting), summarizing uploaded local docs, or simple local lookups.",
-                    "CLOUD_FAST": "Moderate general Q&A, comparisons, or structured synthesis.",
-                    "CLOUD_HEAVY": "Complex coding, PyTorch/ML/system architecture design, deep debugging, or multi-step legal/financial analysis.",
-                },
-            },
-        },
-    }
-
+    """Ask the local Kev server, falling back to LOCAL_LLM_URL JSON mode, then to keyword rules."""
+    # 1. Primary: local Kev decision server
     try:
-        async with httpx.AsyncClient(timeout=settings.KEV_TIMEOUT_SECONDS) as client:
-            resp = await client.post(settings.KEV_URL, json=systemone_payload)
-            resp.raise_for_status()
-            payload = resp.json()
-            if isinstance(payload, dict):
-                if "answers" in payload:
-                    parsed_so = parse_systemone_response(payload, combined_state)
-                    if parsed_so:
-                        return parsed_so
-                elif "route" in payload:
-                    return _normalize_decision(payload)
+        return await _ask_kev(raw_prompt, local_context)
     except Exception as exc:
-        logger.debug(
-            "Local kev endpoint (%s) unavailable (%s); falling back to LOCAL_LLM_URL JSON mode.",
+        logger.warning(
+            "Kev (%s) failed (%s: %s); falling back to LOCAL_LLM_URL JSON mode.",
             settings.KEV_URL,
+            type(exc).__name__,
             exc,
         )
 
