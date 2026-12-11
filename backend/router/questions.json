@@ -31,5 +31,9 @@
       "CLOUD_FAST": "A mid-size cloud model: recent, niche or exact facts, advice where a mistake costs the user, several-step maths or logic, ordinary code, or a detailed comparison or plan.",
       "CLOUD_HEAVY": "A frontier reasoning model, for hard problems only: system design with trade-offs, subtle bugs, substantial code, proofs or tricky algorithms, long calculations, or judging interacting legal, tax or financial conditions."
     }
+  },
+  "has_pii": {
+    "type": "noul",
+    "instructions": "Does this prompt or context contain personal, confidential, or identifying information (names, emails, phone numbers, financial amounts, contracts, or internal specs)?"
   }
 }

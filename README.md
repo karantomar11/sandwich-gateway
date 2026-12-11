@@ -46,8 +46,8 @@ Measured on 59 labelled tasks (`router_eval/`), 16-core CPU, no GPU:
 | Router | Right lane | Cloud task kept local | Median latency |
 | --- | --- | --- | --- |
 | Keyword rules | 44% | 27 of 38 | instant |
-| Kev-0.8B, `choice` | 46% | 7 of 38 | 0.9 s |
-| Kev-0.8B, `rubric` (default) | 66% | 15 of 38 | 2.5 s |
+| Kev-0.8B, `choice` | 46% | 7 of 38 | 1.5 s |
+| Kev-0.8B, `rubric` (default) | 66% | 15 of 38 | 2.6 s |
 
 ## API Endpoints
 

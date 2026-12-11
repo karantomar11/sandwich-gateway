@@ -47,11 +47,11 @@ def load_questions(strategy: str, path: Path = QUESTIONS_PATH) -> dict:
         lane = questions["lane"]
         if lane["type"] != "choice" or set(lane["criteria"]) != set(ROUTES):
             raise ValueError(f"'lane' must be a choice between {ROUTES}")
-        return {"lane": lane}
+        return {"lane": lane, "has_pii": questions["has_pii"]}
     for name in RUBRIC_QUESTIONS:
         if questions[name]["type"] != "noul":
             raise ValueError(f"'{name}' must be a noul question")
-    return {name: questions[name] for name in RUBRIC_QUESTIONS}
+    return {name: questions[name] for name in (*RUBRIC_QUESTIONS, "has_pii")}
 
 
 def build_request(prompt: str, context: str, questions: dict, model: str) -> dict:
@@ -68,17 +68,20 @@ def _probability(value: object, name: str) -> float:
 
 
 def read_answers(data: dict, strategy: str) -> dict:
-    """Turn a server reply into {route, confidence, reason}. Raises ValueError if malformed."""
+    """Turn a server reply into {route, confidence, reason, pii_probability}. Raises ValueError if malformed."""
     answers = data.get("answers") if isinstance(data, dict) else None
     if not isinstance(answers, dict):
         raise ValueError("no answers object in response")
+    pii = answers.get("has_pii")
+    pii = _probability(pii.get("noul") if isinstance(pii, dict) else None, "answers.has_pii.noul")
 
     if strategy == "choice":
         answer = answers.get("lane")
         if not isinstance(answer, dict) or answer.get("choice") not in ROUTES:
             raise ValueError("answers.lane.choice missing or not a lane")
         confidence = _probability(answer.get("confidence"), "answers.lane.confidence")
-        return {"route": answer["choice"], "confidence": confidence, "reason": f"Kev picked {answer['choice']}."}
+        return {"route": answer["choice"], "confidence": confidence,
+                "reason": f"Kev picked {answer['choice']}.", "pii_probability": pii}
 
     p = {}
     for name in RUBRIC_QUESTIONS:
@@ -95,4 +98,5 @@ def read_answers(data: dict, strategy: str) -> dict:
         "route": route,
         "confidence": max(p[name] for name in signals),
         "reason": "Kev rubric: " + " ".join(f"{k}={v:.2f}" for k, v in p.items()),
+        "pii_probability": pii,
     }

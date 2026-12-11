@@ -24,4 +24,7 @@ Thumbs.db
 # Frontend (when added)
 node_modules/
 frontend/dist/
+
+# Cloned local native engines & weights (installed via scripts/setup_engines.sh)
+/engines/
 router_eval/results/

@@ -1,4 +1,4 @@
-"""Instant complexity & privacy routing (Kev) with automatic fallback to LOCAL_LLM_URL."""
+"""Instant complexity & privacy routing (`kev`) with automatic fallback to LOCAL_LLM_URL."""
 
 from __future__ import annotations
 
@@ -154,6 +154,23 @@ def _heuristic_route(raw_prompt: str, local_context: str) -> KevDecision:
     )
 
 
+def _detect_pii_labels(text: str) -> list[str]:
+    """Fast regex PII entity tagger used to enrich kev's binary noul decision."""
+    entities: list[str] = []
+    patterns = [
+        ("EMAIL", r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b"),
+        ("IBAN", r"\b[A-Z]{2}\d{2}[A-Z0-9]{11,30}\b"),
+        ("SSN", r"\b\d{3}-\d{2}-\d{4}\b"),
+        ("PHONE", r"\b(?:\+?\d{1,3}[\s.-]?)?(?:\(?\d{2,4}\)?[\s.-]?)?\d{3,4}[\s.-]?\d{3,4}\b"),
+        ("MONETARY_AMOUNT", r"[$€£]\s?\d[\d,]*(?:\.\d+)?"),
+        ("DATE", r"\b\d{4}-\d{2}-\d{2}\b|\b\d{1,2}/\d{1,2}/\d{2,4}\b"),
+    ]
+    for label, pattern in patterns:
+        if re.search(pattern, text):
+            entities.append(label)
+    return entities
+
+
 async def _ask_kev(raw_prompt: str, local_context: str) -> KevDecision:
     """Ask a Kev server which lane to use. Raises on any request or reply problem."""
     strategy = settings.KEV_STRATEGY
@@ -163,9 +180,14 @@ async def _ask_kev(raw_prompt: str, local_context: str) -> KevDecision:
         resp.raise_for_status()
         answer = read_answers(resp.json(), strategy)
 
-    # Kev answers typed questions only, so PII is flagged by the regexes (they miss names).
-    entities = _heuristic_route(raw_prompt, local_context).pii_entities
-    return KevDecision(has_pii=bool(entities), pii_entities=entities, **answer)
+    # PII: Kev's yes/no answer, with entity labels from the regexes.
+    entities = _detect_pii_labels(f"{raw_prompt}\n{local_context[:2000]}")
+    has_pii = answer.pop("pii_probability") >= 0.5 or bool(entities)
+    return KevDecision(
+        has_pii=has_pii,
+        pii_entities=entities or (["SENSITIVE_PII"] if has_pii else []),
+        **answer,
+    )
 
 
 async def evaluate_route(raw_prompt: str, local_context: str = "") -> KevDecision:
