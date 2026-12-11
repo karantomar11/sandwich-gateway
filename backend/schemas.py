@@ -1,4 +1,4 @@
-"""Pydantic schemas for OpenAI-compatible API and Privacy Inspector metadata."""
+"""Pydantic schemas for OpenAI-compatible API, Selective MCP, Chrome Bridge, and Privacy Inspector."""
 
 from typing import Any, Literal
 from pydantic import BaseModel, ConfigDict, Field
@@ -73,6 +73,10 @@ class PrivacyInspectorMetadata(BaseModel):
     """Full audit trace attached to every /v1/chat/completions response."""
 
     mcp_tools_used: list[str] = Field(default_factory=list)
+    available_mcp_tools_count: int = 4
+    selected_mcp_tools: list[str] = Field(default_factory=list)
+    skipped_mcp_tools: list[str] = Field(default_factory=list)
+    mcp_context_tokens_saved: int = 0
     local_context_chunks_count: int = 0
     local_context_preview: str = ""
     kev_decision: KevDecision
@@ -82,6 +86,7 @@ class PrivacyInspectorMetadata(BaseModel):
     cloud_tokens_sent: int = 0
     token_reduction_pct: float = 0.0
     engine_used: str = ""
+    cloud_transport_used: str = "local_only"
     fallback_triggered: bool = False
     latency_breakdown_ms: LatencyBreakdownMs
 
@@ -121,7 +126,7 @@ class ChatCompletionResponse(BaseModel):
 
 
 # ---------------------------------------------------------------------------
-# Document Upload & Telemetry Responses
+# Document Upload, Telemetry, Health & Zero-API Chrome Bridge Schemas
 # ---------------------------------------------------------------------------
 
 
@@ -155,3 +160,30 @@ class HealthResponse(BaseModel):
     service: str = "vpn-of-intelligence"
     indexed_documents: int = 0
     indexed_chunks: int = 0
+    cloud_transport: str = "api"
+    bridge_target: str = "gemini"
+    bridge_pending_jobs: int = 0
+
+
+class BridgeJobPayload(BaseModel):
+    """Job leased by the Chrome Extension background worker via GET /bridge/next."""
+
+    job_id: str | None = None
+    target: str | None = None
+    lane: str | None = None
+    sanitized_payload: str | None = None
+    status: Literal["job_available", "idle"] = "idle"
+
+
+class BridgeResultRequest(BaseModel):
+    """Result posted back by the Chrome Extension worker via POST /bridge/result."""
+
+    job_id: str
+    content: str | None = None
+    error: str | None = None
+    provider: str | None = None
+
+
+class BridgeResultResponse(BaseModel):
+    status: str
+    job_id: str

@@ -1,6 +1,7 @@
 """Configuration management for VPN of Intelligence gateway."""
 
 from functools import lru_cache
+from typing import Literal
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -40,6 +41,11 @@ class Settings(BaseSettings):
     KEV_URL: str = "http://127.0.0.1:8082/route"
     KEV_TIMEOUT_SECONDS: float = 5.0
 
+    # Cloud Transport: "api" (OpenAI/Gemini API) or "bridge" (Zero-API Chrome Extension queue)
+    CLOUD_TRANSPORT: Literal["api", "bridge"] = "api"
+    BRIDGE_TARGET: Literal["gemini", "chatgpt", "claude"] = "gemini"
+    BRIDGE_TIMEOUT_SECONDS: float = 25.0
+
     # Cloud Reasoning Lanes (OpenAI / Gemini OpenAI-compatible endpoints)
     CLOUD_FAST_URL: str = "https://generativelanguage.googleapis.com/v1beta/openai"
     CLOUD_FAST_MODEL: str = "gemini-2.5-flash"
@@ -49,13 +55,16 @@ class Settings(BaseSettings):
     CLOUD_HEAVY_MODEL: str = "gemini-2.5-pro"
     CLOUD_HEAVY_API_KEY: str = ""
 
-    # Hard 15-second watchdog for any cloud request
+    # Hard 15-second watchdog for any cloud API request
     CLOUD_TIMEOUT_SECONDS: float = 15.0
 
-    # Local Document Chunking & Retrieval
+    # Local Document Chunking, Retrieval & Selective MCP
     CHUNK_TARGET_TOKENS: int = 400
     CHUNK_OVERLAP_TOKENS: int = 60
     TOP_K_CHUNKS: int = 3
+    LOCAL_VAULT_DIR: str = "./local_vault"
+    MCP_MAX_TOOLS: int = 2
+    MCP_SIMILARITY_THRESHOLD: float = 0.08
 
     # Telemetry
     ISOLATION_MODE: str = "cgroups_v2_pinned"

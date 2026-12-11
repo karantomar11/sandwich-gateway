@@ -121,6 +121,18 @@ class LocalDocumentStore:
     def has_pdf_documents(self) -> bool:
         return any(c.is_pdf for c in self._chunks)
 
+    def list_vault_summary(self) -> list[dict[str, int | str]]:
+        """Return per-file chunk counts and local token totals currently in RAM."""
+        per_file: dict[str, dict[str, int | str]] = {}
+        for chunk in self._chunks:
+            entry = per_file.setdefault(
+                chunk.filename,
+                {"filename": chunk.filename, "chunks": 0, "tokens": 0},
+            )
+            entry["chunks"] = int(entry["chunks"]) + 1
+            entry["tokens"] = int(entry["tokens"]) + chunk.token_count
+        return list(per_file.values())
+
     async def index_document(self, filename: str, data: bytes) -> tuple[int, int]:
         """Extract, chunk, embed locally, and store vectors in memory.
 

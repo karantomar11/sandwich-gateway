@@ -12,14 +12,21 @@ A local-first AI privacy gateway built for AMD x86-64 Linux laptops. Exposes a d
 
 ## Quick Start
 
+### 1. Backend (`:8000`)
 ```bash
 cd backend
 python3 -m venv .venv
 source .venv/bin/activate
 pip install -r requirements.txt
 cp .env.example .env
-# Edit .env with your local endpoints and cloud API keys
 uvicorn main:app --host 0.0.0.0 --port 8000
+```
+
+### 2. Standalone Frontend (`:5173`)
+```bash
+cd frontend
+npm install
+npm run dev
 ```
 
 ## API Endpoints
@@ -28,5 +35,7 @@ uvicorn main:app --host 0.0.0.0 --port 8000
 | --- | --- | --- |
 | `POST` | `/upload` | Index `.pdf`, `.txt`, or `.md` strictly in local RAM |
 | `POST` | `/v1/chat/completions` | OpenAI-compatible chat proxy + `privacy_inspector` metadata |
+| `GET` | `/bridge/next` | Poll next scrubbed job for Zero-API Chrome Extension worker |
+| `POST` | `/bridge/result` | Submit cloud tab response back to awaiting request |
 | `GET` | `/telemetry` | Per-core CPU, RAM, and process stats via `psutil` |
-| `GET` | `/health` | Service liveness and local index counts |
+| `GET` | `/health` | Service liveness, index counts, and active cloud transport |

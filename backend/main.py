@@ -10,10 +10,14 @@ from fastapi import FastAPI, File, HTTPException, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 
 from config import settings
+from engines.chrome_bridge import chrome_bridge
 from engines.local_client import local_client
 from mcp.doc_store import SUPPORTED_EXTENSIONS, doc_store
 from router.sandwich import execute_sandwich_pipeline
 from schemas import (
+    BridgeJobPayload,
+    BridgeResultRequest,
+    BridgeResultResponse,
     ChatCompletionRequest,
     ChatCompletionResponse,
     HealthResponse,
@@ -34,11 +38,11 @@ async def lifespan(_app: FastAPI):
     """Initialize telemetry counters on startup and close HTTP pools on shutdown."""
     prime_telemetry()
     logger.info(
-        "VPN of Intelligence gateway started (LOCAL_LLM=%s, EMBED=%s, KEV=%s, USE_LLM_ASM=%s)",
+        "VPN of Intelligence gateway started (LOCAL_LLM=%s, EMBED=%s, KEV=%s, TRANSPORT=%s)",
         settings.LOCAL_LLM_URL,
         settings.EMBED_URL,
         settings.KEV_URL,
-        settings.USE_LLM_ASM,
+        settings.CLOUD_TRANSPORT,
     )
     try:
         yield
@@ -49,15 +53,15 @@ async def lifespan(_app: FastAPI):
 
 app = FastAPI(
     title="VPN of Intelligence — Local-First AI Privacy Gateway",
-    version="0.1.0",
+    version="0.2.0",
     description=(
-        "OpenAI-compatible local privacy proxy implementing the 5-Step Local-First "
-        "Sandwich Air-Gap (Local MCP -> kev Route -> Top Bread Scrub -> Blind Cloud -> Bottom Bread Re-Hydrate)."
+        "OpenAI-compatible local privacy proxy implementing Selective MCP Tool Routing, "
+        "the 5-Step Local-First Sandwich Air-Gap, and optional Zero-API Chrome Bridge transport."
     ),
     lifespan=lifespan,
 )
 
-# Permissive CORS so the Vite frontend connects immediately
+# Permissive CORS so the Vite frontend and Chrome Extension connect immediately
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["*"],
@@ -69,12 +73,15 @@ app.add_middleware(
 
 @app.get("/health", response_model=HealthResponse, tags=["system"])
 async def health() -> HealthResponse:
-    """Service liveness and local index summary."""
+    """Service liveness, local index counts, and active cloud transport."""
     return HealthResponse(
         status="ok",
         service="vpn-of-intelligence",
         indexed_documents=doc_store.document_count,
         indexed_chunks=doc_store.chunk_count,
+        cloud_transport=settings.CLOUD_TRANSPORT,
+        bridge_target=settings.BRIDGE_TARGET,
+        bridge_pending_jobs=chrome_bridge.pending_count,
     )
 
 
@@ -129,6 +136,43 @@ async def upload_document(file: UploadFile = File(...)) -> UploadResponse:
 async def chat_completions(request: ChatCompletionRequest) -> ChatCompletionResponse:
     """OpenAI-compatible chat completion endpoint backed by the 5-Step Sandwich Air-Gap."""
     return await execute_sandwich_pipeline(request)
+
+
+# ---------------------------------------------------------------------------
+# Zero-API Chrome Extension Bridge Queue Endpoints
+# ---------------------------------------------------------------------------
+
+
+@app.get("/bridge/next", response_model=BridgeJobPayload, tags=["chrome-bridge"])
+async def bridge_next_job() -> BridgeJobPayload:
+    """Called by the Chrome Extension background worker to fetch the next scrubbed prompt."""
+    job = await chrome_bridge.pop_next()
+    if job is None:
+        return BridgeJobPayload(status="idle")
+    return BridgeJobPayload(
+        job_id=job.job_id,
+        target=job.target,
+        lane=job.lane,
+        sanitized_payload=job.sanitized_payload,
+        status="job_available",
+    )
+
+
+@app.post("/bridge/result", response_model=BridgeResultResponse, tags=["chrome-bridge"])
+async def bridge_submit_result(payload: BridgeResultRequest) -> BridgeResultResponse:
+    """Called by the Chrome Extension worker to return the cloud tab's reply."""
+    resolved = chrome_bridge.complete_job(
+        job_id=payload.job_id,
+        content=payload.content,
+        error=payload.error,
+        provider=payload.provider,
+    )
+    if not resolved:
+        raise HTTPException(
+            status_code=404,
+            detail=f"Bridge job '{payload.job_id}' not found or already completed/expired.",
+        )
+    return BridgeResultResponse(status="accepted", job_id=payload.job_id)
 
 
 if __name__ == "__main__":

@@ -9,7 +9,7 @@ import uuid
 from config import estimate_tokens, settings
 from engines.cloud_client import CloudWatchdogError, cloud_client
 from engines.local_client import local_client
-from mcp.tools import run_local_mcp_tools
+from mcp.tools import select_and_run_mcp_tools
 from router.kev_router import evaluate_route
 from schemas import (
     ChatCompletionChoice,
@@ -51,11 +51,12 @@ async def execute_sandwich_pipeline(
     max_tokens = request.max_tokens if request.max_tokens is not None else 1024
 
     # ------------------------------------------------------------------
-    # Step 1: Local MCP & Tool Layer (strictly on-device)
+    # Step 1: Selective Local MCP & Tool Layer (strictly on-device)
     # ------------------------------------------------------------------
     t_mcp = time.perf_counter()
-    mcp_result = await run_local_mcp_tools(
-        query=raw_user_prompt,
+    mcp_result = await select_and_run_mcp_tools(
+        user_prompt=raw_user_prompt,
+        max_tools=settings.MCP_MAX_TOOLS,
         use_local_docs=request.use_local_docs,
     )
     mcp_ms = _ms_since(t_mcp)
@@ -65,7 +66,7 @@ async def execute_sandwich_pipeline(
     )
 
     # ------------------------------------------------------------------
-    # Step 2: Instant Routing (`kev`)
+    # Step 2: Instant Complexity & Privacy Routing (`kev`)
     # ------------------------------------------------------------------
     t_kev = time.perf_counter()
     kev_decision = await evaluate_route(
@@ -81,13 +82,13 @@ async def execute_sandwich_pipeline(
     cloud_tokens_sent = 0
     sanitized_payload = ""
     engine_used = f"local:{settings.LOCAL_LLM_MODEL}"
+    cloud_transport_used = "local_only"
 
     # ------------------------------------------------------------------
     # Step 3, 4, 5: Air-Gap Execution
     # ------------------------------------------------------------------
     if kev_decision.route == "LOCAL_ONLY":
-        # Zero cloud egress: answer directly on LOCAL_LLM_URL using local MCP context
-        sanitized_payload = "[LOCAL_ONLY — zero payload left device]"
+        sanitized_payload = "ZERO EGRESS — PROCESSED 100% ON AMD SILICON"
         t_local = time.perf_counter()
         final_answer = await local_client.answer_locally(
             conversation_messages=conversation_dicts,
@@ -95,10 +96,10 @@ async def execute_sandwich_pipeline(
             temperature=temperature,
             max_tokens=max_tokens,
         )
-        # Attribute local generation latency to rehydrate/local synthesis for clean breakdown
         rehydrate_ms = _ms_since(t_local)
         cloud_tokens_sent = 0
         engine_used = f"local:{settings.LOCAL_LLM_MODEL}"
+        cloud_transport_used = "local_only"
     else:
         # Step 3: Top Bread — Local Scrub & Compress
         t_scrub = time.perf_counter()
@@ -109,24 +110,26 @@ async def execute_sandwich_pipeline(
         scrub_ms = _ms_since(t_scrub)
         cloud_tokens_sent = estimate_tokens(sanitized_payload)
 
-        # Step 4: Blind Cloud Reasoning under strict 15-second timeout watchdog
+        # Step 4: Blind Cloud Reasoning (API or Zero-API Chrome Bridge)
         t_cloud = time.perf_counter()
         cloud_answer: str | None = None
         cloud_engine_label = ""
         try:
-            cloud_answer, cloud_engine_label = await cloud_client.complete_sanitized(
-                lane=kev_decision.route,
-                sanitized_payload=sanitized_payload,
-                temperature=temperature,
-                max_tokens=max_tokens,
+            cloud_answer, cloud_engine_label, cloud_transport_used = (
+                await cloud_client.complete_sanitized(
+                    lane=kev_decision.route,
+                    sanitized_payload=sanitized_payload,
+                    temperature=temperature,
+                    max_tokens=max_tokens,
+                )
             )
         except CloudWatchdogError as exc:
             logger.warning("Cloud lane failed (%s); falling back to local generation.", exc)
             fallback_triggered = True
+            cloud_transport_used = "local_fallback"
         cloud_ms = _ms_since(t_cloud)
 
         if fallback_triggered or cloud_answer is None:
-            # Graceful local fallback when cloud times out or is unavailable
             t_fallback = time.perf_counter()
             final_answer = await local_client.answer_locally(
                 conversation_messages=conversation_dicts,
@@ -163,6 +166,10 @@ async def execute_sandwich_pipeline(
 
     privacy_inspector = PrivacyInspectorMetadata(
         mcp_tools_used=mcp_result.tools_used,
+        available_mcp_tools_count=mcp_result.available_tools_count,
+        selected_mcp_tools=mcp_result.selected_tools,
+        skipped_mcp_tools=mcp_result.skipped_tools,
+        mcp_context_tokens_saved=mcp_result.context_tokens_saved,
         local_context_chunks_count=mcp_result.chunks_count,
         local_context_preview=mcp_result.context_preview,
         kev_decision=kev_decision,
@@ -172,6 +179,7 @@ async def execute_sandwich_pipeline(
         cloud_tokens_sent=cloud_tokens_sent,
         token_reduction_pct=token_reduction_pct,
         engine_used=engine_used,
+        cloud_transport_used=cloud_transport_used,
         fallback_triggered=fallback_triggered,
         latency_breakdown_ms=LatencyBreakdownMs(
             mcp=mcp_ms,

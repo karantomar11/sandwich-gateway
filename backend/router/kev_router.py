@@ -1,4 +1,4 @@
-"""Instant routing (`kev`) with automatic fallback to LOCAL_LLM_URL JSON mode."""
+"""Instant complexity & privacy routing (`kev`) with automatic fallback to LOCAL_LLM_URL."""
 
 from __future__ import annotations
 
@@ -16,19 +16,19 @@ logger = logging.getLogger(__name__)
 
 VALID_ROUTES: set[str] = {"LOCAL_ONLY", "CLOUD_FAST", "CLOUD_HEAVY"}
 
-KEV_FALLBACK_SYSTEM_PROMPT = """You are `kev`, an ultra-fast privacy & routing classifier for a local-first AI gateway.
-Inspect the user's prompt and any retrieved local document context.
-Classify PII and choose one of three routing lanes:
-- "LOCAL_ONLY": Simple questions, greetings, direct lookups/summaries of local documents, or highly sensitive tasks that local 4B can answer directly with zero cloud egress.
-- "CLOUD_FAST": Moderate reasoning, synthesis, drafting, or analysis that benefits from a fast cloud model after local PII scrubbing.
-- "CLOUD_HEAVY": Deep multi-step reasoning, complex legal/financial/architectural analysis, or hard coding/math problems requiring a frontier reasoning model after local PII scrubbing.
+KEV_FALLBACK_SYSTEM_PROMPT = """You are `kev`, an ultra-fast task complexity and privacy router for a local-first AI gateway running on an AMD Linux laptop.
+Inspect the user's prompt and any retrieved local MCP context.
+Detect PII AND classify task complexity into one of 3 lanes:
+- "LOCAL_ONLY": Routine tasks that local Gemma 4B handles with $0 cost and zero network egress — e.g., drafting emails, summarizing uploaded local docs/PDFs, rewriting/formatting text, listing local files, checking laptop hardware, or simple factual lookups.
+- "CLOUD_FAST": Moderate general Q&A, comparative explanations, or structured synthesis that benefits from a fast cloud model after local PII scrubbing.
+- "CLOUD_HEAVY": Complex coding, PyTorch/ML/system architecture design, deep debugging, algorithmic reasoning, or multi-step legal/financial risk analysis requiring a frontier reasoning model after local PII scrubbing.
 
 Respond ONLY with a valid JSON object matching this exact schema:
 {
   "has_pii": true or false,
-  "pii_entities": ["list of detected PII types or short masked labels, e.g. EMAIL, PERSON_NAME, IBAN, CONTRACT_VALUE"],
+  "pii_entities": ["EMAIL", "PERSON_NAME", "IBAN", "MONETARY_AMOUNT", "DATE"],
   "route": "LOCAL_ONLY" | "CLOUD_FAST" | "CLOUD_HEAVY",
-  "reason": "brief 1-sentence justification",
+  "reason": "crisp human-readable 1-sentence reason (e.g. 'Routine email drafting — routed 100% locally' or 'Heavy ML/coding reasoning — scrubbed and routed to Cloud Heavy')",
   "confidence": 0.0 to 1.0
 }"""
 
@@ -54,9 +54,9 @@ def _normalize_decision(data: dict[str, Any]) -> KevDecision:
     reason = str(data.get("reason", "Routed by kev classifier.")).strip() or "Routed by kev classifier."
 
     try:
-        confidence = float(data.get("confidence", 0.75))
+        confidence = float(data.get("confidence", 0.78))
     except (TypeError, ValueError):
-        confidence = 0.75
+        confidence = 0.78
     confidence = max(0.0, min(1.0, round(confidence, 3)))
 
     return KevDecision(
@@ -69,7 +69,7 @@ def _normalize_decision(data: dict[str, Any]) -> KevDecision:
 
 
 def _heuristic_route(raw_prompt: str, local_context: str) -> KevDecision:
-    """Deterministic zero-dependency fallback if both kev and LOCAL_LLM_URL are offline."""
+    """Deterministic complexity + PII router fallback if kev and LOCAL_LLM_URL are offline."""
     combined = f"{raw_prompt}\n{local_context}"
     entities: list[str] = []
 
@@ -86,28 +86,70 @@ def _heuristic_route(raw_prompt: str, local_context: str) -> KevDecision:
             entities.append(label)
 
     lower_prompt = raw_prompt.lower()
-    heavy_keywords = (
-        "architect", "compare", "clause", "liability", "legal", "contract",
-        "strategy", "audit", "optimize", "proof", "debug", "refactor", "risk",
-    )
-    fast_keywords = ("explain", "draft", "rewrite", "analyze", "plan", "summarize")
 
-    if any(kw in lower_prompt for kw in heavy_keywords) or len(raw_prompt.split()) > 60:
-        route: RouteLane = "CLOUD_HEAVY"
-        reason = "Complex reasoning task detected; routing to CLOUD_HEAVY after local scrubbing."
-    elif any(kw in lower_prompt for kw in fast_keywords):
-        route = "CLOUD_FAST"
-        reason = "Moderate synthesis task detected; routing to CLOUD_FAST after local scrubbing."
-    else:
-        route = "LOCAL_ONLY"
-        reason = "Simple request handled 100% locally with zero cloud egress."
+    # 1. Heavy ML / Coding / System Architecture / Deep Legal-Financial Reasoning -> CLOUD_HEAVY
+    heavy_keywords = (
+        "pytorch", "distributed training", "architecture", "design a", "pipeline",
+        "kubernetes", "algorithm", "refactor", "debug", "optimize", "liability",
+        "clause", "legal", "financial", "audit", "proof", "multi-step", "system design",
+        "implement", "benchmark", "cuda", "rocm", "neural", "transformer",
+    )
+    if any(kw in lower_prompt for kw in heavy_keywords) or len(raw_prompt.split()) > 65:
+        return KevDecision(
+            route="CLOUD_HEAVY",
+            has_pii=bool(entities),
+            pii_entities=entities,
+            reason="Heavy ML/coding or multi-step reasoning — scrubbed and routed to Cloud Heavy.",
+            confidence=0.84,
+        )
+
+    # 2. Routine Local Tasks (emails, doc summaries, rewriting, local lookups) -> LOCAL_ONLY
+    routine_email_keywords = ("email", "follow-up", "follow up", "reply", "message", "memo")
+    routine_summary_keywords = ("summarize", "summary", "key risks", "tldr", "bullet points", "rewrite", "rephrase", "format")
+    routine_local_keywords = ("list files", "what files", "hardware", "cpu", "ram", "telemetry", "notes")
+
+    if any(kw in lower_prompt for kw in routine_email_keywords):
+        return KevDecision(
+            route="LOCAL_ONLY",
+            has_pii=bool(entities),
+            pii_entities=entities,
+            reason="Routine email drafting — routed 100% locally on AMD silicon ($0, zero egress).",
+            confidence=0.88,
+        )
+    if any(kw in lower_prompt for kw in routine_summary_keywords):
+        return KevDecision(
+            route="LOCAL_ONLY",
+            has_pii=bool(entities),
+            pii_entities=entities,
+            reason="Local document summarization/rewriting — handled 100% on-device with zero egress.",
+            confidence=0.86,
+        )
+    if any(kw in lower_prompt for kw in routine_local_keywords):
+        return KevDecision(
+            route="LOCAL_ONLY",
+            has_pii=bool(entities),
+            pii_entities=entities,
+            reason="Local system/vault lookup — processed 100% on-device.",
+            confidence=0.9,
+        )
+
+    # 3. Moderate Q&A / synthesis -> CLOUD_FAST
+    fast_keywords = ("explain", "compare", "plan", "outline", "strategy", "analyze", "pros and cons")
+    if any(kw in lower_prompt for kw in fast_keywords):
+        return KevDecision(
+            route="CLOUD_FAST",
+            has_pii=bool(entities),
+            pii_entities=entities,
+            reason="Moderate synthesis/Q&A — scrubbed locally and routed to Cloud Fast.",
+            confidence=0.76,
+        )
 
     return KevDecision(
-        route=route,
+        route="LOCAL_ONLY",
         has_pii=bool(entities),
         pii_entities=entities,
-        reason=reason,
-        confidence=0.65,
+        reason="Simple routine request — routed 100% locally with zero cloud egress.",
+        confidence=0.75,
     )
 
 
@@ -155,7 +197,7 @@ async def evaluate_route(raw_prompt: str, local_context: str = "") -> KevDecisio
         logger.warning("LOCAL_LLM_URL returned unparseable routing JSON: %r", raw_output[:200])
     except Exception as exc:
         logger.warning(
-            "LOCAL_LLM_URL routing fallback failed (%s); using deterministic heuristic router.",
+            "LOCAL_LLM_URL routing fallback failed (%s); using deterministic complexity/PII router.",
             exc,
         )
 
