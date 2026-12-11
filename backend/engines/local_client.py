@@ -225,12 +225,13 @@ class LocalInferenceClient:
         return _deterministic_tfidf_hash_embed(texts), False
 
     # ------------------------------------------------------------------
-    # Optional llm.asm subprocess hook (zero-bloat C/ASM Qwen3 binary)
+    # Optional alesha-pro/llm.asm subprocess hook (pure x86-64 NASM ELF)
     # ------------------------------------------------------------------
 
     async def run_llm_asm(self, prompt: str, max_tokens: int = 256) -> str | None:
-        """Invoke `../engines/llm.asm/qwen3-inference` when USE_LLM_ASM=true.
+        """Invoke `alesha-pro/llm.asm` (`build/asm-llm`) when USE_LLM_ASM=true.
 
+        CLI: ./build/asm-llm -m <model.asmbin> -p <prompt> -n <max_tokens> -t <threads> --temp 0.0
         Returns generated text on success, or None to seamlessly fall back to LOCAL_LLM_URL.
         """
         if not settings.USE_LLM_ASM:
@@ -248,10 +249,29 @@ class LocalInferenceClient:
             )
             return None
 
-        cmd = [str(bin_path)]
-        if settings.LLM_ASM_MODEL_PATH:
-            cmd.extend(["-m", settings.LLM_ASM_MODEL_PATH])
-        cmd.extend(["-n", str(max_tokens), "-p", prompt])
+        model_path = Path(settings.LLM_ASM_MODEL_PATH) if settings.LLM_ASM_MODEL_PATH else None
+        if model_path and not model_path.is_absolute():
+            model_path = (backend_dir / model_path).resolve()
+        if not model_path or not model_path.exists():
+            logger.warning(
+                "USE_LLM_ASM=true but .asmbin weights not found at %s; falling back to LOCAL_LLM_URL.",
+                model_path,
+            )
+            return None
+
+        cmd = [
+            str(bin_path),
+            "-m",
+            str(model_path),
+            "-p",
+            prompt,
+            "-n",
+            str(max_tokens),
+            "-t",
+            str(settings.LLM_ASM_THREADS),
+            "--temp",
+            "0.0",
+        ]
 
         try:
             proc = await asyncio.create_subprocess_exec(
@@ -272,9 +292,14 @@ class LocalInferenceClient:
                 return None
 
             output = stdout.decode("utf-8", errors="replace").strip()
+            # Strip Qwen3 <think>...</think> blocks if present
+            output = re.sub(r"<think>[\s\S]*?</think>", "", output, flags=re.IGNORECASE).strip()
             return output or None
         except asyncio.TimeoutError:
-            logger.warning("llm.asm timed out after %.1fs; falling back to LOCAL_LLM_URL.", settings.LLM_ASM_TIMEOUT_SECONDS)
+            logger.warning(
+                "llm.asm timed out after %.1fs; falling back to LOCAL_LLM_URL.",
+                settings.LLM_ASM_TIMEOUT_SECONDS,
+            )
             try:
                 proc.kill()
             except Exception:
@@ -339,7 +364,7 @@ class LocalInferenceClient:
             asm_prompt = f"{SCRUB_SYSTEM_PROMPT}\n\n{user_blob}\n\nSANITIZED QUERY:\n"
             asm_result = await self.run_llm_asm(asm_prompt, max_tokens=256)
             if asm_result:
-                return asm_result, "llm.asm/qwen3-inference"
+                return asm_result, "llm.asm/asm-llm"
 
         # 2. Default: local Gemma 4B via LOCAL_LLM_URL
         try:

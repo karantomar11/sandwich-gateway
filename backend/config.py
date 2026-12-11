@@ -25,10 +25,11 @@ class Settings(BaseSettings):
     LOCAL_LLM_API_KEY: str = "local"
     LOCAL_TIMEOUT_SECONDS: float = 60.0
 
-    # Optional zero-bloat llm.asm binary hook for Top Bread scrubbing
+    # Optional zero-bloat alesha-pro/llm.asm binary hook (~14KB pure x86-64 NASM ELF)
     USE_LLM_ASM: bool = False
-    LLM_ASM_BIN: str = "../engines/llm.asm/qwen3-inference"
-    LLM_ASM_MODEL_PATH: str = ""
+    LLM_ASM_BIN: str = "../engines/llm.asm/build/asm-llm"
+    LLM_ASM_MODEL_PATH: str = "../engines/llm.asm/models/qwen3-0.6b-q8_0.asmbin"
+    LLM_ASM_THREADS: int = 8
     LLM_ASM_TIMEOUT_SECONDS: float = 30.0
 
     # Local Embeddings (Gemma Embeddings OpenAI-compatible endpoint)
@@ -37,8 +38,9 @@ class Settings(BaseSettings):
     EMBED_API_KEY: str = "local"
     EMBED_TIMEOUT_SECONDS: float = 10.0
 
-    # Local Instant Router (`kev`)
-    KEV_URL: str = "http://127.0.0.1:8082/route"
+    # Local Instant Decision Router (jaredpalmer/kev via /v1/systemone)
+    KEV_URL: str = "http://127.0.0.1:8009/v1/systemone"
+    KEV_MODEL: str = "jaredpalmer/kev-4b"
     KEV_TIMEOUT_SECONDS: float = 5.0
 
     # Cloud Transport: "api" (OpenAI/Gemini API) or "bridge" (Zero-API Chrome Extension queue)
