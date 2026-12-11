@@ -143,6 +143,15 @@ class ActiveEndpoints(BaseModel):
     kev: str
 
 
+class GpuSnapshot(BaseModel):
+    name: str
+    vendor: Literal["amd", "nvidia", "apple", "other"] = "other"
+    util_pct: float | None = None
+    mem_used_gb: float | None = None
+    mem_total_gb: float | None = None
+    source: str = ""
+
+
 class TelemetryResponse(BaseModel):
     cpu_per_core_pct: list[float]
     cpu_total_pct: float
@@ -153,6 +162,7 @@ class TelemetryResponse(BaseModel):
     active_endpoints: ActiveEndpoints
     process_rss_mb: float | None = None
     process_cpu_pct: float | None = None
+    gpu: GpuSnapshot | None = None
 
 
 class HealthResponse(BaseModel):

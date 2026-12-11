@@ -89,6 +89,17 @@ export interface TelemetrySnapshot {
   };
   process_rss_mb?: number | null;
   process_cpu_pct?: number | null;
+  /** Laptop GPU reading; null when the gateway can't read this machine's GPU. */
+  gpu?: GpuSnapshot | null;
+}
+
+export interface GpuSnapshot {
+  name: string;
+  vendor: "amd" | "nvidia" | "apple" | "other";
+  util_pct: number | null;
+  mem_used_gb: number | null;
+  mem_total_gb: number | null;
+  source: string;
 }
 
 export interface ChatThreadItem {

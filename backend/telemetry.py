@@ -4,6 +4,7 @@ import os
 import psutil
 
 from config import settings
+from gpu_telemetry import get_gpu_snapshot
 from schemas import ActiveEndpoints, TelemetryResponse
 
 _PROCESS = psutil.Process(os.getpid())
@@ -51,4 +52,5 @@ def get_telemetry_snapshot() -> TelemetryResponse:
         ),
         process_rss_mb=proc_rss_mb,
         process_cpu_pct=proc_cpu_pct,
+        gpu=get_gpu_snapshot(),
     )

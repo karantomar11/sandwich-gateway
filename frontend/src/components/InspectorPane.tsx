@@ -1,369 +1,684 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
+import type { ReactNode } from "react";
 import {
-  Activity,
   ChevronDown,
-  ChevronRight,
+  Cloud,
   Cpu,
-  EyeOff,
-  Gauge,
-  Layers,
-  ShieldAlert,
+  FileSearch,
+  FolderOpen,
+  Laptop,
+  Lock,
+  NotebookPen,
   ShieldCheck,
+  Timer,
 } from "lucide-react";
 import type { PrivacyInspectorMetadata, TelemetrySnapshot } from "../types";
+import { LaneChip, LANES, TOOL_LABELS, formatMs } from "../lib/brand";
+import { UsageView, type UsageViewProps } from "./UsageView";
+
+export type InspectorView = "answer" | "usage";
 
 interface InspectorPaneProps {
   inspector: PrivacyInspectorMetadata | null;
   telemetry: TelemetrySnapshot | null;
+  view: InspectorView;
+  onViewChange: (view: InspectorView) => void;
+  usage: UsageViewProps;
 }
 
-export function InspectorPane({ inspector, telemetry }: InspectorPaneProps) {
-  const [previewOpen, setPreviewOpen] = useState(false);
+const TOOL_ICONS: Record<string, ReactNode> = {
+  search_local_docs: <FileSearch className="w-4 h-4" />,
+  list_local_vault: <FolderOpen className="w-4 h-4" />,
+  get_laptop_hardware: <Cpu className="w-4 h-4" />,
+  local_notes_lookup: <NotebookPen className="w-4 h-4" />,
+};
 
-  const route = inspector?.kev_decision.route;
-  const routeBadge =
-    route === "LOCAL_ONLY"
-      ? {
-          label: "100% LOCAL AMD",
-          cls: "bg-emerald-500/15 text-emerald-300 border-emerald-500/40",
-        }
-      : route === "CLOUD_FAST"
-      ? {
-          label: "CLOUD FAST",
-          cls: "bg-sky-500/15 text-sky-300 border-sky-500/40",
-        }
-      : route === "CLOUD_HEAVY"
-      ? {
-          label: "CLOUD HEAVY",
-          cls: "bg-violet-500/15 text-violet-300 border-violet-500/40",
-        }
-      : {
-          label: "AWAITING REQUEST",
-          cls: "bg-zinc-800 text-zinc-400 border-zinc-700",
-        };
+/* ------------------------------------------------------------------ */
+/* The sandwich: the signature card                                    */
+/* ------------------------------------------------------------------ */
+
+function Connector() {
+  return <div className="mx-auto h-3 w-px bg-line" />;
+}
+
+function Slab({
+  tone,
+  eyebrow,
+  title,
+  meta,
+  delay,
+  inset = false,
+}: {
+  tone: "bread" | "filling" | "skipped" | "idle";
+  eyebrow: string;
+  title: string;
+  meta?: string;
+  delay: number;
+  inset?: boolean;
+}) {
+  const toneCls = {
+    bread: "bg-forest text-white",
+    filling: "bg-lime text-forest-deep",
+    skipped: "border border-dashed border-ink-faint/50 text-ink-soft bg-transparent",
+    idle: "bg-mist text-ink-soft",
+  }[tone];
+  const eyebrowCls = {
+    bread: "text-lime-soft/80",
+    filling: "text-forest-deep/65",
+    skipped: "text-ink-faint",
+    idle: "text-ink-faint",
+  }[tone];
 
   return (
-    <aside className="w-[45%] h-full overflow-y-auto bg-zinc-950 p-3 space-y-2.5 min-w-0">
-      {/* Card 1: Decision Model Route */}
-      <div className="rounded-xl border border-zinc-800 bg-zinc-900 p-3">
-        <div className="flex items-center justify-between gap-2 mb-2">
-          <div className="flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-zinc-400">
-            <ShieldCheck className="w-3.5 h-3.5 text-emerald-400" />
-            <span>1. Decision Model Route</span>
-          </div>
-          <span
-            className={`inline-flex items-center rounded-md border px-2 py-0.5 text-[11px] font-bold tracking-wide ${routeBadge.cls}`}
-          >
-            {routeBadge.label}
-          </span>
+    <div
+      className={`rounded-[16px] px-4 py-3 flex items-center justify-between gap-3 animate-rise ${toneCls} ${
+        inset ? "mx-6" : ""
+      }`}
+      style={{ animationDelay: `${delay}ms` }}
+    >
+      <div className="min-w-0">
+        <div className={`text-[11.5px] font-medium ${eyebrowCls}`}>{eyebrow}</div>
+        <div className="mt-0.5 text-[15px] font-semibold leading-tight truncate">{title}</div>
+      </div>
+      {meta && <div className="shrink-0 text-[12px] opacity-80">{meta}</div>}
+    </div>
+  );
+}
+
+function StatTile({
+  tone,
+  icon,
+  label,
+  value,
+}: {
+  tone: "local" | "cloud" | "neutral";
+  icon: ReactNode;
+  label: string;
+  value: string;
+}) {
+  const cls = {
+    local: "bg-forest text-white",
+    cloud: "bg-lime text-forest-deep",
+    neutral: "bg-mist text-ink",
+  }[tone];
+  const sub = { local: "text-white/70", cloud: "text-forest-deep/70", neutral: "text-ink-soft" }[tone];
+  return (
+    <div className={`rounded-[16px] px-3 py-3.5 text-center ${cls}`}>
+      <div className="flex justify-center">{icon}</div>
+      <div className={`mt-1.5 text-[11.5px] ${sub}`}>{label}</div>
+      <div className="mt-0.5 text-[17px] font-semibold leading-tight">{value}</div>
+    </div>
+  );
+}
+
+function SandwichCard({ inspector }: { inspector: PrivacyInspectorMetadata | null }) {
+  if (!inspector) {
+    return (
+      <div className="card p-6 animate-rise" style={{ animationDelay: "140ms" }}>
+        <span className="label">The sandwich</span>
+        <div className="mt-4 font-display text-[60px] font-semibold leading-none tracking-[-0.04em] text-ink-faint/60">
+          —%
         </div>
+        <p className="mt-2 text-[13px] text-ink-soft">
+          Send a message to see how it gets split between this laptop and the cloud.
+        </p>
+        <div className="mt-5">
+          <Slab tone="idle" eyebrow="Top bread · on device" title="Route, filter, compress" delay={0} />
+          <Connector />
+          <Slab tone="idle" eyebrow="Filling · cloud" title="Only the hard part" delay={60} inset />
+          <Connector />
+          <Slab tone="idle" eyebrow="Bottom bread · on device" title="Your details put back" delay={120} />
+        </div>
+      </div>
+    );
+  }
 
-        {inspector ? (
-          <div className="space-y-2">
-            <p className="text-xs text-zinc-200 leading-snug">
-              {inspector.kev_decision.reason}
-            </p>
-            <div className="flex items-center flex-wrap gap-1.5">
-              <span className="text-[10px] text-zinc-500 font-mono">
-                Confidence: {Math.round(inspector.kev_decision.confidence * 100)}%
-              </span>
-              <span className="text-zinc-700">•</span>
-              <span className="text-[10px] text-zinc-500 font-mono">
-                Pipe: {inspector.cloud_transport_used}
-              </span>
-              {inspector.fallback_triggered && (
-                <span className="rounded bg-amber-500/15 border border-amber-500/30 px-1.5 py-0.5 text-[10px] text-amber-300 font-medium">
-                  Local Fallback Active
-                </span>
-              )}
-            </div>
+  const lat = inspector.latency_breakdown_ms;
+  const lane = LANES[inspector.kev_decision.route];
+  const cloudShare = Math.max(0, Math.min(100, 100 - inspector.token_reduction_pct));
+  const animKey = `${inspector.raw_user_prompt}-${lat.total}`;
 
-            {inspector.kev_decision.pii_entities.length > 0 && (
-              <div className="flex items-center flex-wrap gap-1 pt-1">
-                <span className="inline-flex items-center gap-1 text-[10px] text-amber-400 font-medium mr-1">
-                  <ShieldAlert className="w-3 h-3" />
-                  PII Shielded:
-                </span>
-                {inspector.kev_decision.pii_entities.map((entity) => (
+  return (
+    <div key={animKey} className="card p-6 animate-rise">
+      <div className="flex items-center justify-between gap-2">
+        <span className="label">The sandwich</span>
+        <LaneChip route={inspector.kev_decision.route} />
+      </div>
+
+      {/* Hero number */}
+      <div className="mt-4 flex items-end gap-3">
+        <div className="font-display text-[64px] font-semibold leading-[0.82] tracking-[-0.045em] text-ink">
+          {Math.round(inspector.token_reduction_pct)}
+          <span className="text-forest">%</span>
+        </div>
+        <div className="pb-1 text-[13px] leading-snug text-ink-soft">
+          {lane.isCloud ? (
+            <>
+              fewer tokens
+              <br />
+              sent to the cloud
+            </>
+          ) : (
+            <>
+              stayed on
+              <br />
+              this laptop
+            </>
+          )}
+        </div>
+      </div>
+
+      {/* Token split bar: forest = processed locally, lime = sent to the cloud */}
+      <div className="mt-4 h-2.5 w-full rounded-full bg-forest overflow-hidden flex justify-end">
+        {cloudShare > 0 && (
+          <div
+            className="h-full bg-lime origin-right animate-grow"
+            style={{ width: `${Math.max(2.5, cloudShare)}%` }}
+          />
+        )}
+      </div>
+
+      <div className="mt-4 grid grid-cols-3 gap-2">
+        <StatTile
+          tone="local"
+          icon={<Laptop className="h-5 w-5 text-lime" strokeWidth={2.25} />}
+          label="Read on this laptop"
+          value={inspector.local_tokens_processed.toLocaleString("en-US")}
+        />
+        <StatTile
+          tone="cloud"
+          icon={<Cloud className="h-5 w-5 text-forest" strokeWidth={2.25} />}
+          label="Sent to the cloud"
+          value={inspector.cloud_tokens_sent.toLocaleString("en-US")}
+        />
+        <StatTile
+          tone="neutral"
+          icon={<Timer className="h-5 w-5 text-ink-soft" strokeWidth={2.25} />}
+          label="Total time"
+          value={formatMs(lat.total)}
+        />
+      </div>
+
+      {/* The three layers */}
+      <div className="mt-5">
+        <Slab
+          tone="bread"
+          eyebrow="Top bread · on device"
+          title={lane.isCloud ? "Route → filter → compress" : "Route → filter"}
+          meta={
+            lane.isCloud
+              ? `${lat.kev_route} · ${lat.mcp} · ${lat.scrub} ms`
+              : `${lat.kev_route} · ${lat.mcp} ms`
+          }
+          delay={80}
+        />
+        <Connector />
+        {lane.isCloud ? (
+          <Slab
+            tone="filling"
+            eyebrow={`Filling · ${inspector.cloud_transport_used.replace(/_/g, " ")}`}
+            title={`${inspector.cloud_tokens_sent} tokens of reasoning`}
+            meta={formatMs(lat.cloud)}
+            delay={160}
+            inset
+          />
+        ) : (
+          <Slab tone="skipped" eyebrow="Filling · skipped" title="No cloud needed" meta="0 tokens" delay={160} inset />
+        )}
+        <Connector />
+        <Slab
+          tone="bread"
+          eyebrow="Bottom bread · on device"
+          title={lane.isCloud ? "Your real details put back" : "Answered by the local model"}
+          meta={formatMs(lat.rehydrate)}
+          delay={240}
+        />
+      </div>
+
+      <div className="mt-4 text-[11px] text-ink-faint font-mono truncate" title={inspector.engine_used}>
+        {inspector.engine_used}
+      </div>
+      {inspector.fallback_triggered && (
+        <div className="mt-3 rounded-[12px] bg-lime-pale px-3 py-2 text-[12px] text-forest-deep">
+          The cloud didn't answer in time, so the local model finished the job.
+        </div>
+      )}
+    </div>
+  );
+}
+
+/* ------------------------------------------------------------------ */
+/* Flow: the path this question took                                   */
+/* ------------------------------------------------------------------ */
+
+type NodeTone = "route" | "path" | "local" | "cloud" | "off";
+
+const NODE_STYLE: Record<NodeTone, { fill: string; stroke: string; text: string; dash?: string; weight: number }> = {
+  route: { fill: "#D3FF5B", stroke: "#D3FF5B", text: "#17351A", weight: 700 },
+  path: { fill: "#FFFFFF", stroke: "#CFCBC3", text: "#1C211D", weight: 500 },
+  local: { fill: "#244F28", stroke: "#244F28", text: "#FFFFFF", weight: 600 },
+  cloud: { fill: "#E3FAA5", stroke: "#B6E43C", text: "#17351A", weight: 600 },
+  off: { fill: "transparent", stroke: "#D8D4CC", text: "#B4B7B1", dash: "4 3", weight: 500 },
+};
+
+function FlowNode({
+  x,
+  y,
+  w,
+  h = 36,
+  label,
+  tone,
+}: {
+  x: number;
+  y: number;
+  w: number;
+  h?: number;
+  label: string;
+  tone: NodeTone;
+}) {
+  const s = NODE_STYLE[tone];
+  return (
+    <g>
+      <rect
+        x={x + 0.5}
+        y={y + 0.5}
+        width={w - 1}
+        height={h - 1}
+        rx={10}
+        fill={s.fill}
+        stroke={s.stroke}
+        strokeDasharray={s.dash}
+      />
+      <text
+        x={x + w / 2}
+        y={y + h / 2}
+        dy="0.34em"
+        textAnchor="middle"
+        fontSize={12.5}
+        fontWeight={s.weight}
+        fill={s.text}
+        style={tone === "route" ? { textTransform: "uppercase", letterSpacing: "0.02em" } : undefined}
+      >
+        {label}
+      </text>
+    </g>
+  );
+}
+
+function FlowCard({ inspector }: { inspector: PrivacyInspectorMetadata | null }) {
+  const decision = inspector?.kev_decision;
+  const isCloud = decision ? LANES[decision.route].isCloud : null;
+  const confidence = decision ? Math.round(decision.confidence * 100) : 0;
+
+  // null = nothing asked yet: draw every step as available
+  const localTone: NodeTone = isCloud === null ? "path" : isCloud ? "off" : "local";
+  const cloudPath: NodeTone = isCloud === null ? "path" : isCloud ? "path" : "off";
+  const cloudNode: NodeTone = isCloud === null ? "path" : isCloud ? "cloud" : "off";
+  const on = "#1C211D";
+  const off = "#D8D4CC";
+  const cloudLine = isCloud === false ? off : on;
+  const localLine = isCloud === true ? off : on;
+  const cloudArrow = `url(#arrow-${isCloud === false ? "off" : "on"})`;
+  const localArrow = `url(#arrow-${isCloud === true ? "off" : "on"})`;
+
+  return (
+    <div className="card p-6 animate-rise" style={{ animationDelay: "200ms" }}>
+      <div className="flex items-center justify-between gap-2">
+        <span className="label">The path it took</span>
+        {decision && <span className="text-[12px] text-ink-soft">{confidence}% sure</span>}
+      </div>
+
+      <svg
+        viewBox="0 0 540 236"
+        className="mt-4 w-full h-auto"
+        role="img"
+        aria-label={
+          decision
+            ? `The question was routed ${LANES[decision.route].label.toLowerCase()}.`
+            : "How a question moves through the gateway."
+        }
+      >
+        <defs>
+          {(
+            [
+              ["arrow-on", on],
+              ["arrow-off", off],
+            ] as const
+          ).map(([id, color]) => (
+            <marker
+              key={id}
+              id={id}
+              viewBox="0 0 8 8"
+              refX="7"
+              refY="4"
+              markerWidth="7"
+              markerHeight="7"
+              orient="auto-start-reverse"
+            >
+              <path d="M0,0.5 L7.5,4 L0,7.5" fill="none" stroke={color} strokeWidth="1.3" />
+            </marker>
+          ))}
+        </defs>
+
+        <g fill="none" strokeWidth={1.2}>
+          {/* question -> route */}
+          <path d="M160,28 H203" stroke={on} markerEnd="url(#arrow-on)" />
+          {/* route -> the two lanes */}
+          <path d="M280,46 V88" stroke={cloudLine} markerEnd={cloudArrow} />
+          <path d="M280,66 H80 V88" stroke={localLine} markerEnd={localArrow} />
+          {/* cloud lane: keep -> remove -> cloud -> put back -> answer */}
+          <path d="M355,108 H383" stroke={cloudLine} markerEnd={cloudArrow} />
+          <path d="M462,126 V144" stroke={cloudLine} markerEnd={cloudArrow} />
+          <path d="M385,164 H357" stroke={cloudLine} markerEnd={cloudArrow} />
+          <path d="M280,182 V198" stroke={cloudLine} markerEnd={cloudArrow} />
+          {/* local lane -> answer */}
+          <path d="M80,126 V217 H203" stroke={localLine} markerEnd={localArrow} />
+        </g>
+
+        <FlowNode x={0} y={10} w={160} label="Your question" tone="path" />
+        <FlowNode
+          x={205}
+          y={10}
+          w={150}
+          label={decision ? LANES[decision.route].label : "Route"}
+          tone="route"
+        />
+        <text x={370} y={28} dy="0.34em" fontSize={12} fill="#5A5F5A">
+          {decision
+            ? isCloud
+              ? "needs a cloud model"
+              : "this laptop can answer"
+            : "a small local model decides"}
+        </text>
+
+        <FlowNode x={0} y={90} w={160} label="Answer on this laptop" tone={localTone} />
+        <FlowNode x={205} y={90} w={150} label="Keep relevant parts" tone={cloudPath} />
+        <FlowNode x={385} y={90} w={155} label="Remove private details" tone={cloudPath} />
+        <FlowNode x={385} y={146} w={155} label="Cloud model" tone={cloudNode} />
+        <FlowNode x={205} y={146} w={150} label="Put details back" tone={cloudPath} />
+        <FlowNode x={205} y={200} w={150} h={34} label="Answer" tone="path" />
+      </svg>
+
+      {decision ? (
+        <div className="mt-4">
+          <p className="text-[13.5px] leading-relaxed text-ink-soft">{decision.reason}</p>
+          <div className="mt-3 h-1.5 w-full rounded-full bg-mist overflow-hidden">
+            <div
+              className="h-full rounded-full bg-forest origin-left animate-grow"
+              style={{ width: `${confidence}%` }}
+            />
+          </div>
+          {decision.pii_entities.length > 0 && (
+            <div className="mt-4">
+              <div className="flex items-center gap-1.5 text-[12.5px] font-medium text-ink">
+                <ShieldCheck className="w-4 h-4 text-forest" />
+                Private details kept on this laptop
+              </div>
+              <div className="mt-2 flex flex-wrap gap-1.5">
+                {decision.pii_entities.map((entity) => (
                   <span
                     key={entity}
-                    className="rounded border border-amber-500/30 bg-amber-500/10 px-1.5 py-0.5 font-mono text-[10px] text-amber-300"
+                    className="inline-flex items-center gap-1 rounded-md bg-mist px-2 py-1 text-[11.5px] text-ink"
                   >
-                    {entity}
+                    <Lock className="w-3 h-3 text-forest" />
+                    {entity.replace(/_/g, " ").toLowerCase()}
                   </span>
                 ))}
               </div>
-            )}
-          </div>
-        ) : (
-          <p className="text-xs text-zinc-500">
-            Send a prompt to inspect real-time complexity &amp; PII routing decisions.
-          </p>
-        )}
-      </div>
-
-      {/* Card 2: Selective MCP Context Consumption */}
-      <div className="rounded-xl border border-zinc-800 bg-zinc-900 p-3">
-        <div className="flex items-center justify-between gap-2 mb-2">
-          <div className="flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-zinc-400">
-            <Layers className="w-3.5 h-3.5 text-emerald-400" />
-            <span>2. Selective MCP Context</span>
-          </div>
-          {inspector && (
-            <span className="text-[10px] font-mono text-emerald-400">
-              {inspector.selected_mcp_tools.length} of{" "}
-              {inspector.available_mcp_tools_count} tools loaded
-            </span>
+            </div>
           )}
         </div>
+      ) : (
+        <p className="mt-4 text-[13.5px] leading-relaxed text-ink-soft">
+          A small local model reads every request first and decides: can this laptop answer it, or
+          does it need a cloud model?
+        </p>
+      )}
+    </div>
+  );
+}
 
-        {inspector ? (
-          <div className="space-y-2">
-            <div className="flex flex-wrap gap-1.5">
-              {inspector.selected_mcp_tools.length > 0 ? (
-                inspector.selected_mcp_tools.map((tool) => (
-                  <span
-                    key={tool}
-                    className="inline-flex items-center rounded-md border border-emerald-500/35 bg-emerald-500/15 px-2 py-0.5 font-mono text-[10px] font-medium text-emerald-300"
-                  >
-                    ✓ {tool}
-                  </span>
-                ))
-              ) : (
-                <span className="text-[11px] text-zinc-500 font-mono">
-                  No local MCP tools needed
-                </span>
-              )}
+/* ------------------------------------------------------------------ */
+/* Step cards                                                          */
+/* ------------------------------------------------------------------ */
 
-              {inspector.skipped_mcp_tools.map((tool) => (
-                <span
-                  key={tool}
-                  className="inline-flex items-center rounded-md border border-zinc-800 bg-zinc-950 px-2 py-0.5 font-mono text-[10px] text-zinc-500 line-through"
-                  title="Skipped — 0 context tokens spent"
-                >
-                  {tool}
-                </span>
-              ))}
-            </div>
+function FilterCard({ inspector }: { inspector: PrivacyInspectorMetadata | null }) {
+  const [open, setOpen] = useState(false);
+  const selected = inspector?.selected_mcp_tools ?? [];
+  const skipped = inspector?.skipped_mcp_tools ?? [];
+  const tools = inspector ? [...selected, ...skipped] : Object.keys(TOOL_LABELS);
 
-            {inspector.local_context_preview && (
-              <div className="pt-1">
-                <button
-                  type="button"
-                  onClick={() => setPreviewOpen((v) => !v)}
-                  className="inline-flex items-center gap-1 text-[11px] text-zinc-400 hover:text-zinc-200 transition-colors"
-                >
-                  {previewOpen ? (
-                    <ChevronDown className="w-3.5 h-3.5" />
-                  ) : (
-                    <ChevronRight className="w-3.5 h-3.5" />
-                  )}
-                  <span>
-                    Retrieved Local Chunks ({inspector.local_context_chunks_count} via Gemma
-                    Embeddings)
-                  </span>
-                </button>
-                {previewOpen && (
-                  <pre className="mt-1.5 max-h-24 overflow-y-auto rounded-lg border border-zinc-800 bg-zinc-950 p-2 font-mono text-[10px] text-zinc-300 whitespace-pre-wrap break-words">
-                    {inspector.local_context_preview}
-                  </pre>
-                )}
-              </div>
-            )}
-          </div>
-        ) : (
-          <p className="text-xs text-zinc-500">
-            Local Gemma embeddings activate only the 1–2 MCP tools needed per query.
-          </p>
+  return (
+    <div className="card p-6 animate-rise" style={{ animationDelay: "260ms" }}>
+      <div className="flex items-center justify-between gap-2">
+        <span className="label">Keep what's relevant</span>
+        {inspector && (
+          <span className="text-[12px] text-ink-soft">
+            {selected.length} of {inspector.available_mcp_tools_count} tools
+          </span>
         )}
       </div>
+      <p className="mt-1.5 text-[13px] leading-relaxed text-ink-soft">
+        {inspector
+          ? `Only the tools this question needs were loaded. ${inspector.mcp_context_tokens_saved.toLocaleString("en-US")} tokens of tool context skipped.`
+          : "Local embeddings pick the 1–2 tools a question needs and skip the rest."}
+      </p>
 
-      {/* Card 3: Air-Gap Proof (What Left Your Laptop) */}
-      <div className="rounded-xl border border-zinc-800 bg-zinc-900 p-3">
-        <div className="flex items-center justify-between gap-2 mb-2">
-          <div className="flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-zinc-400">
-            <EyeOff className="w-3.5 h-3.5 text-violet-400" />
-            <span>3. Air-Gap Proof (What Left Laptop)</span>
-          </div>
-          {inspector && (
-            <span className="font-mono text-[10px] text-zinc-400">
-              {inspector.cloud_tokens_sent} cloud tokens
-            </span>
-          )}
-        </div>
-
-        {inspector ? (
-          <div className="space-y-2">
-            <div>
-              <div className="text-[10px] font-medium text-zinc-500 mb-1">
-                RAW LOCAL PROMPT + PRIVATE CONTEXT (NEVER LEAVES DEVICE)
-              </div>
-              <div className="rounded-lg border border-zinc-800 bg-zinc-950 px-2.5 py-1.5 font-mono text-[11px] text-zinc-300 max-h-16 overflow-y-auto break-words">
-                {inspector.raw_user_prompt}
-              </div>
-            </div>
-
-            <div>
-              <div className="text-[10px] font-medium text-zinc-500 mb-1">
-                ANONYMIZED PAYLOAD SENT TO CLOUD
-              </div>
-              <div
-                className={`rounded-lg border px-2.5 py-1.5 font-mono text-[11px] max-h-20 overflow-y-auto break-words ${
-                  inspector.kev_decision.route === "LOCAL_ONLY"
-                    ? "border-emerald-500/35 bg-emerald-500/10 text-emerald-300 font-semibold"
-                    : "border-violet-500/35 bg-violet-500/10 text-violet-200"
+      <div className="mt-4 space-y-2">
+        {tools.map((tool) => {
+          const used = selected.includes(tool);
+          return (
+            <div
+              key={tool}
+              className={`flex items-center gap-3 rounded-[14px] px-3 py-2.5 transition-colors ${
+                used ? "border border-line bg-paper shadow-soft" : "border border-dashed border-line"
+              } ${inspector && !used ? "opacity-55" : ""}`}
+            >
+              <span
+                className={`h-8 w-8 shrink-0 rounded-[10px] flex items-center justify-center ${
+                  used ? "bg-forest text-lime" : "bg-mist text-ink-soft"
                 }`}
               >
-                {inspector.kev_decision.route === "LOCAL_ONLY"
-                  ? "ZERO EGRESS — PROCESSED 100% ON AMD SILICON"
-                  : inspector.sanitized_payload}
+                {TOOL_ICONS[tool] ?? <FileSearch className="w-4 h-4" />}
+              </span>
+              <div className="min-w-0 flex-1">
+                <div className="text-[13.5px] font-medium text-ink truncate">{TOOL_LABELS[tool] ?? tool}</div>
+                <div className="font-mono text-[10.5px] text-ink-faint truncate">{tool}</div>
               </div>
+              {inspector && (
+                <span className={`badge ${used ? "bg-forest/10 font-semibold text-forest" : "text-ink-faint"}`}>
+                  {used ? "Used" : "Skipped"}
+                </span>
+              )}
             </div>
-          </div>
-        ) : (
-          <p className="text-xs text-zinc-500">
-            Compare raw private input against the scrubbed payload transmitted over the wire.
-          </p>
-        )}
+          );
+        })}
       </div>
 
-      {/* Card 4: Token Savings & Latency */}
-      <div className="rounded-xl border border-zinc-800 bg-zinc-900 p-3">
-        <div className="flex items-center justify-between gap-2 mb-1.5">
-          <div className="flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-zinc-400">
-            <Gauge className="w-3.5 h-3.5 text-emerald-400" />
-            <span>4. Token Savings &amp; Latency</span>
-          </div>
-          {inspector && (
-            <span className="text-base font-bold font-mono text-emerald-400">
-              {inspector.token_reduction_pct.toFixed(1)}% Saved
-            </span>
+      {inspector?.local_context_preview && (
+        <div className="mt-3">
+          <button
+            type="button"
+            onClick={() => setOpen((v) => !v)}
+            aria-expanded={open}
+            className="inline-flex items-center gap-1.5 text-[12.5px] font-medium text-ink-soft hover:text-ink transition-colors"
+          >
+            <ChevronDown className={`w-4 h-4 transition-transform ${open ? "rotate-0" : "-rotate-90"}`} />
+            {inspector.local_context_chunks_count} matching passages found locally
+          </button>
+          {open && (
+            <pre className="mt-2 max-h-32 overflow-y-auto rounded-[12px] bg-mist p-3 font-mono text-[11px] leading-relaxed text-ink-soft whitespace-pre-wrap break-words">
+              {inspector.local_context_preview}
+            </pre>
           )}
         </div>
+      )}
+    </div>
+  );
+}
 
-        {inspector ? (
-          <div className="space-y-2">
-            {/* Tailwind Progress Bar */}
-            <div className="h-2 w-full rounded-full bg-zinc-950 border border-zinc-800 overflow-hidden">
+function EgressCard({ inspector }: { inspector: PrivacyInspectorMetadata | null }) {
+  const isCloud = inspector ? LANES[inspector.kev_decision.route].isCloud : false;
+
+  return (
+    <div className="card p-6 animate-rise" style={{ animationDelay: "320ms" }}>
+      <div className="flex items-center justify-between gap-2">
+        <span className="label">What left the laptop</span>
+        {inspector && <span className="text-[12px] text-ink-soft">{inspector.cloud_tokens_sent} tokens out</span>}
+      </div>
+
+      {inspector ? (
+        <div className="mt-4 space-y-3">
+          <div>
+            <div className="flex items-center gap-1.5 text-[12.5px] font-medium text-ink-soft">
+              <Laptop className="w-3.5 h-3.5 text-forest" />
+              You asked (stays here)
+            </div>
+            <div className="mt-1.5 max-h-20 overflow-y-auto rounded-[12px] bg-mist px-3.5 py-2.5 font-mono text-[12px] leading-relaxed text-ink break-words">
+              {inspector.raw_user_prompt}
+            </div>
+          </div>
+
+          <div>
+            <div className="flex items-center gap-1.5 text-[12.5px] font-medium text-ink-soft">
+              <Cloud className="w-3.5 h-3.5 text-forest" />
+              The cloud saw
+            </div>
+            {isCloud ? (
+              <div className="mt-1.5 max-h-28 overflow-y-auto rounded-[12px] bg-lime-soft px-3.5 py-2.5 font-mono text-[12px] leading-relaxed text-forest-deep break-words">
+                {inspector.sanitized_payload}
+              </div>
+            ) : (
+              <div className="mt-1.5 rounded-[12px] border border-dashed border-ink-faint/50 px-3.5 py-2.5 text-[14px] font-semibold text-ink-soft">
+                Nothing. Answered on this laptop.
+              </div>
+            )}
+          </div>
+        </div>
+      ) : (
+        <p className="mt-1.5 text-[13px] leading-relaxed text-ink-soft">
+          Compare what you typed with the short, anonymized version that actually goes over the wire.
+        </p>
+      )}
+    </div>
+  );
+}
+
+function MachineCard({ telemetry }: { telemetry: TelemetrySnapshot | null }) {
+  return (
+    <div className="card p-6 animate-rise" style={{ animationDelay: "380ms" }}>
+      <div className="flex items-center justify-between gap-2">
+        <span className="label">This laptop</span>
+        {telemetry && <span className="font-mono text-[11px] text-ink-faint">{telemetry.isolation_mode}</span>}
+      </div>
+
+      {telemetry ? (
+        <div className="mt-4 grid grid-cols-[1fr_auto] gap-x-5 gap-y-3 items-end">
+          <div className="h-12 flex items-end gap-[3px]">
+            {telemetry.cpu_per_core_pct.map((pct, idx) => (
               <div
-                className="h-full bg-gradient-to-r from-emerald-500 to-teal-400 transition-all duration-500"
-                style={{
-                  width: `${Math.max(4, Math.min(100, inspector.token_reduction_pct))}%`,
-                }}
+                key={idx}
+                className={`flex-1 rounded-t-[3px] transition-all duration-500 ${
+                  pct > 75 ? "bg-forest-deep" : "bg-forest/75"
+                }`}
+                style={{ height: `${Math.max(8, Math.min(100, pct))}%` }}
+                title={`Core ${idx}: ${pct}%`}
               />
-            </div>
-
-            <div className="flex items-center justify-between text-[11px] font-mono text-zinc-400">
-              <span>
-                Local Processed:{" "}
-                <strong className="text-zinc-200">
-                  {inspector.local_tokens_processed.toLocaleString()}
-                </strong>
-              </span>
-              <span>
-                Cloud Sent:{" "}
-                <strong className="text-emerald-300">
-                  {inspector.cloud_tokens_sent.toLocaleString()}
-                </strong>
-              </span>
-            </div>
-
-            {/* Stage Latency Strip */}
-            <div className="grid grid-cols-5 gap-1 pt-1">
-              {[
-                { label: "MCP", val: inspector.latency_breakdown_ms.mcp },
-                { label: "Route", val: inspector.latency_breakdown_ms.kev_route },
-                { label: "Scrub", val: inspector.latency_breakdown_ms.scrub },
-                { label: "Cloud", val: inspector.latency_breakdown_ms.cloud },
-                { label: "Re-hyd", val: inspector.latency_breakdown_ms.rehydrate },
-              ].map((stage) => (
-                <div
-                  key={stage.label}
-                  className="rounded-md border border-zinc-800 bg-zinc-950 px-1.5 py-1 text-center"
-                >
-                  <div className="text-[9px] uppercase text-zinc-500">{stage.label}</div>
-                  <div className="font-mono text-[11px] text-zinc-200">{stage.val}ms</div>
-                </div>
-              ))}
-            </div>
+            ))}
           </div>
-        ) : (
-          <p className="text-xs text-zinc-500">
-            Live local-vs-cloud token reduction and per-stage millisecond breakdown.
-          </p>
-        )}
-      </div>
-
-      {/* Card 5: AMD Linux Telemetry */}
-      <div className="rounded-xl border border-zinc-800 bg-zinc-900 p-3">
-        <div className="flex items-center justify-between gap-2 mb-2">
-          <div className="flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-zinc-400">
-            <Activity className="w-3.5 h-3.5 text-emerald-400" />
-            <span>5. AMD Linux Telemetry</span>
-          </div>
-          {telemetry && (
-            <span className="inline-flex items-center gap-1 font-mono text-[10px] text-zinc-400">
-              <Cpu className="w-3 h-3 text-emerald-400" />
-              {telemetry.isolation_mode}
-            </span>
-          )}
-        </div>
-
-        {telemetry ? (
-          <div className="space-y-2.5">
-            {/* Per-Core CPU Bars (Pure Tailwind Divs) */}
-            <div>
-              <div className="flex items-center justify-between text-[11px] mb-1">
-                <span className="text-zinc-400">
-                  CPU ({telemetry.cpu_per_core_pct.length} cores)
-                </span>
-                <span className="font-mono text-zinc-200 font-medium">
-                  {telemetry.cpu_total_pct.toFixed(1)}%
-                </span>
-              </div>
-              <div className="h-12 flex items-end gap-1 rounded-lg border border-zinc-800 bg-zinc-950 px-2 py-1.5">
-                {telemetry.cpu_per_core_pct.map((pct, idx) => (
-                  <div
-                    key={idx}
-                    className="flex-1 h-full flex items-end"
-                    title={`Core ${idx}: ${pct}%`}
-                  >
-                    <div
-                      className={`w-full rounded-t-sm transition-all duration-300 ${
-                        pct > 75
-                          ? "bg-amber-400"
-                          : pct > 40
-                          ? "bg-emerald-400"
-                          : "bg-emerald-500/60"
-                      }`}
-                      style={{ height: `${Math.max(8, Math.min(100, pct))}%` }}
-                    />
-                  </div>
-                ))}
-              </div>
+          <div className="text-right">
+            <div className="font-display text-[26px] font-semibold leading-none text-ink">
+              {telemetry.cpu_total_pct.toFixed(0)}
+              <span className="text-[14px] text-ink-soft">%</span>
             </div>
+            <div className="mt-1 text-[11.5px] text-ink-soft">CPU · {telemetry.cpu_per_core_pct.length} cores</div>
+          </div>
 
-            {/* RAM Usage Bar */}
-            <div>
-              <div className="flex items-center justify-between text-[11px] mb-1">
-                <span className="text-zinc-400">System RAM</span>
-                <span className="font-mono text-zinc-200">
-                  {telemetry.ram_used_gb.toFixed(1)} / {telemetry.ram_total_gb.toFixed(1)} GB (
-                  {telemetry.ram_pct.toFixed(0)}%)
-                </span>
-              </div>
-              <div className="h-2 w-full rounded-full bg-zinc-950 border border-zinc-800 overflow-hidden">
+          <div className="h-2 w-full rounded-full bg-mist overflow-hidden">
+            <div
+              className="h-full rounded-full bg-forest transition-all duration-500"
+              style={{ width: `${Math.max(4, Math.min(100, telemetry.ram_pct))}%` }}
+            />
+          </div>
+          <div className="text-right text-[11px] text-ink-soft font-mono">
+            {telemetry.ram_used_gb.toFixed(1)} / {telemetry.ram_total_gb.toFixed(0)} GB RAM
+          </div>
+
+          {telemetry.gpu?.util_pct != null && (
+            <>
+              <div className="h-2 w-full rounded-full bg-mist overflow-hidden">
                 <div
-                  className="h-full bg-sky-400 transition-all duration-300"
-                  style={{ width: `${Math.max(4, Math.min(100, telemetry.ram_pct))}%` }}
+                  className="h-full rounded-full bg-forest transition-all duration-500"
+                  style={{ width: `${Math.max(4, Math.min(100, telemetry.gpu.util_pct))}%` }}
                 />
               </div>
-            </div>
-          </div>
-        ) : (
-          <p className="text-xs text-zinc-500">Polling /telemetry every 2 seconds...</p>
-        )}
+              <div className="text-right text-[11px] text-ink-soft font-mono" title={telemetry.gpu.name}>
+                {Math.round(telemetry.gpu.util_pct)}% GPU
+              </div>
+            </>
+          )}
+        </div>
+      ) : (
+        <p className="mt-2 text-[13px] text-ink-soft">
+          Waiting for the gateway. Switch on Demo data to see sample numbers.
+        </p>
+      )}
+    </div>
+  );
+}
+
+const TABS: Array<{ id: InspectorView; label: string }> = [
+  { id: "answer", label: "This answer" },
+  { id: "usage", label: "Usage · tokens & GPU" },
+];
+
+export function InspectorPane({ inspector, telemetry, view, onViewChange, usage }: InspectorPaneProps) {
+  const asideRef = useRef<HTMLElement>(null);
+  return (
+    <aside ref={asideRef} className="w-[44%] h-full overflow-y-auto pr-1 space-y-4 min-w-0 pb-2">
+      {/* Tab switcher stays on top; cards fade out as they scroll under it */}
+      <div className="sticky top-0 z-20 -mb-1 pb-3 pointer-events-none bg-milk">
+        <div
+          role="tablist"
+          aria-label="Inspector"
+          className="pointer-events-auto inline-flex gap-1 rounded-[14px] border border-line bg-paper p-1"
+        >
+          {TABS.map((tab) => {
+            const selected = view === tab.id;
+            return (
+              <button
+                key={tab.id}
+                type="button"
+                role="tab"
+                aria-selected={selected}
+                onClick={() => {
+                  onViewChange(tab.id);
+                  asideRef.current?.scrollTo({ top: 0 });
+                }}
+                className={`rounded-[10px] px-4 py-1.5 text-[13px] transition-colors ${
+                  selected
+                    ? "bg-lime font-semibold text-forest-deep"
+                    : "font-medium text-ink-soft hover:bg-mist hover:text-ink"
+                }`}
+              >
+                {tab.label}
+              </button>
+            );
+          })}
+        </div>
       </div>
+
+      {view === "answer" ? (
+        <>
+          <SandwichCard inspector={inspector} />
+          <FlowCard inspector={inspector} />
+          <FilterCard inspector={inspector} />
+          <EgressCard inspector={inspector} />
+          <MachineCard telemetry={telemetry} />
+        </>
+      ) : (
+        <UsageView {...usage} />
+      )}
     </aside>
   );
 }
