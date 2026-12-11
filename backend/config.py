@@ -1,0 +1,77 @@
+"""Configuration management for VPN of Intelligence gateway."""
+
+from functools import lru_cache
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+class Settings(BaseSettings):
+    """Application settings loaded from environment variables and .env."""
+
+    model_config = SettingsConfigDict(
+        env_file=".env",
+        env_file_encoding="utf-8",
+        extra="ignore",
+    )
+
+    # Server
+    HOST: str = "0.0.0.0"
+    PORT: int = 8000
+    LOG_LEVEL: str = "INFO"
+
+    # Local LLM (Gemma 4B via llama.cpp / vLLM / Ollama OpenAI-compatible server)
+    LOCAL_LLM_URL: str = "http://127.0.0.1:8080/v1"
+    LOCAL_LLM_MODEL: str = "gemma-3-4b-it"
+    LOCAL_LLM_API_KEY: str = "local"
+    LOCAL_TIMEOUT_SECONDS: float = 60.0
+
+    # Optional zero-bloat llm.asm binary hook for Top Bread scrubbing
+    USE_LLM_ASM: bool = False
+    LLM_ASM_BIN: str = "../engines/llm.asm/qwen3-inference"
+    LLM_ASM_MODEL_PATH: str = ""
+    LLM_ASM_TIMEOUT_SECONDS: float = 30.0
+
+    # Local Embeddings (Gemma Embeddings OpenAI-compatible endpoint)
+    EMBED_URL: str = "http://127.0.0.1:8081/v1"
+    EMBED_MODEL: str = "embedding-gemma"
+    EMBED_API_KEY: str = "local"
+    EMBED_TIMEOUT_SECONDS: float = 10.0
+
+    # Local Instant Router (`kev`)
+    KEV_URL: str = "http://127.0.0.1:8082/route"
+    KEV_TIMEOUT_SECONDS: float = 5.0
+
+    # Cloud Reasoning Lanes (OpenAI / Gemini OpenAI-compatible endpoints)
+    CLOUD_FAST_URL: str = "https://generativelanguage.googleapis.com/v1beta/openai"
+    CLOUD_FAST_MODEL: str = "gemini-2.5-flash"
+    CLOUD_FAST_API_KEY: str = ""
+
+    CLOUD_HEAVY_URL: str = "https://generativelanguage.googleapis.com/v1beta/openai"
+    CLOUD_HEAVY_MODEL: str = "gemini-2.5-pro"
+    CLOUD_HEAVY_API_KEY: str = ""
+
+    # Hard 15-second watchdog for any cloud request
+    CLOUD_TIMEOUT_SECONDS: float = 15.0
+
+    # Local Document Chunking & Retrieval
+    CHUNK_TARGET_TOKENS: int = 400
+    CHUNK_OVERLAP_TOKENS: int = 60
+    TOP_K_CHUNKS: int = 3
+
+    # Telemetry
+    ISOLATION_MODE: str = "cgroups_v2_pinned"
+
+
+def estimate_tokens(text: str) -> int:
+    """Lightweight token estimator (~1.3 tokens per whitespace word)."""
+    if not text or not text.strip():
+        return 0
+    return int(round(len(text.split()) * 1.3))
+
+
+@lru_cache(maxsize=1)
+def get_settings() -> Settings:
+    """Return cached singleton Settings instance."""
+    return Settings()
+
+
+settings = get_settings()

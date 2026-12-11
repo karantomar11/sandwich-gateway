@@ -1,0 +1,142 @@
+"""FastAPI entrypoint for the VPN of Intelligence local-first AI privacy gateway."""
+
+from __future__ import annotations
+
+import logging
+from contextlib import asynccontextmanager
+from pathlib import Path
+
+from fastapi import FastAPI, File, HTTPException, UploadFile
+from fastapi.middleware.cors import CORSMiddleware
+
+from config import settings
+from engines.local_client import local_client
+from mcp.doc_store import SUPPORTED_EXTENSIONS, doc_store
+from router.sandwich import execute_sandwich_pipeline
+from schemas import (
+    ChatCompletionRequest,
+    ChatCompletionResponse,
+    HealthResponse,
+    TelemetryResponse,
+    UploadResponse,
+)
+from telemetry import get_telemetry_snapshot, prime_telemetry
+
+logging.basicConfig(
+    level=getattr(logging, settings.LOG_LEVEL.upper(), logging.INFO),
+    format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
+)
+logger = logging.getLogger("vpn_of_intelligence")
+
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    """Initialize telemetry counters on startup and close HTTP pools on shutdown."""
+    prime_telemetry()
+    logger.info(
+        "VPN of Intelligence gateway started (LOCAL_LLM=%s, EMBED=%s, KEV=%s, USE_LLM_ASM=%s)",
+        settings.LOCAL_LLM_URL,
+        settings.EMBED_URL,
+        settings.KEV_URL,
+        settings.USE_LLM_ASM,
+    )
+    try:
+        yield
+    finally:
+        await local_client.close()
+        logger.info("VPN of Intelligence gateway shut down cleanly.")
+
+
+app = FastAPI(
+    title="VPN of Intelligence — Local-First AI Privacy Gateway",
+    version="0.1.0",
+    description=(
+        "OpenAI-compatible local privacy proxy implementing the 5-Step Local-First "
+        "Sandwich Air-Gap (Local MCP -> kev Route -> Top Bread Scrub -> Blind Cloud -> Bottom Bread Re-Hydrate)."
+    ),
+    lifespan=lifespan,
+)
+
+# Permissive CORS so the Vite frontend connects immediately
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"],
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+
+@app.get("/health", response_model=HealthResponse, tags=["system"])
+async def health() -> HealthResponse:
+    """Service liveness and local index summary."""
+    return HealthResponse(
+        status="ok",
+        service="vpn-of-intelligence",
+        indexed_documents=doc_store.document_count,
+        indexed_chunks=doc_store.chunk_count,
+    )
+
+
+@app.get("/telemetry", response_model=TelemetryResponse, tags=["system"])
+async def telemetry() -> TelemetryResponse:
+    """Return live per-core CPU, RAM, and process telemetry via psutil."""
+    return get_telemetry_snapshot()
+
+
+@app.post("/upload", response_model=UploadResponse, tags=["mcp"])
+async def upload_document(file: UploadFile = File(...)) -> UploadResponse:
+    """Ingest a .pdf, .txt, or .md document strictly into local RAM."""
+    filename = file.filename or "untitled.txt"
+    ext = Path(filename).suffix.lower()
+    if ext not in SUPPORTED_EXTENSIONS:
+        raise HTTPException(
+            status_code=400,
+            detail=(
+                f"Unsupported file type '{ext}'. "
+                f"Supported extensions: {', '.join(sorted(SUPPORTED_EXTENSIONS))}"
+            ),
+        )
+
+    data = await file.read()
+    if not data:
+        raise HTTPException(status_code=400, detail="Uploaded file is empty.")
+
+    try:
+        chunks_indexed, total_local_tokens = await doc_store.index_document(
+            filename=filename,
+            data=data,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    except Exception as exc:
+        logger.exception("Failed to index uploaded document '%s'", filename)
+        raise HTTPException(status_code=500, detail=f"Failed to process document: {exc}") from exc
+
+    return UploadResponse(
+        filename=filename,
+        chunks_indexed=chunks_indexed,
+        total_local_tokens=total_local_tokens,
+        status="indexed_locally",
+    )
+
+
+@app.post(
+    "/v1/chat/completions",
+    response_model=ChatCompletionResponse,
+    tags=["openai-proxy"],
+)
+async def chat_completions(request: ChatCompletionRequest) -> ChatCompletionResponse:
+    """OpenAI-compatible chat completion endpoint backed by the 5-Step Sandwich Air-Gap."""
+    return await execute_sandwich_pipeline(request)
+
+
+if __name__ == "__main__":
+    import uvicorn
+
+    uvicorn.run(
+        "main:app",
+        host=settings.HOST,
+        port=settings.PORT,
+        reload=False,
+    )

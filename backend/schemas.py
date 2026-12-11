@@ -1,0 +1,157 @@
+"""Pydantic schemas for OpenAI-compatible API and Privacy Inspector metadata."""
+
+from typing import Any, Literal
+from pydantic import BaseModel, ConfigDict, Field
+
+
+# ---------------------------------------------------------------------------
+# OpenAI-Compatible Chat Completion Request
+# ---------------------------------------------------------------------------
+
+
+class ChatMessage(BaseModel):
+    """Single message in an OpenAI chat conversation."""
+
+    model_config = ConfigDict(extra="allow")
+
+    role: str
+    content: str | list[dict[str, Any]] = ""
+
+    def text_content(self) -> str:
+        """Extract plain text whether content is a string or multimodal list."""
+        if isinstance(self.content, str):
+            return self.content
+        parts: list[str] = []
+        for item in self.content:
+            if isinstance(item, dict) and item.get("type") == "text":
+                parts.append(str(item.get("text", "")))
+        return "\n".join(parts)
+
+
+class ChatCompletionRequest(BaseModel):
+    """Standard OpenAI ChatCompletion payload with optional local MCP toggle."""
+
+    model_config = ConfigDict(extra="allow")
+
+    model: str = "vpn-of-intelligence"
+    messages: list[ChatMessage] = Field(..., min_length=1)
+    temperature: float | None = Field(default=0.2, ge=0.0, le=2.0)
+    max_tokens: int | None = Field(default=1024, ge=1)
+    stream: bool = False
+    use_local_docs: bool = True
+
+
+# ---------------------------------------------------------------------------
+# Privacy Inspector Metadata
+# ---------------------------------------------------------------------------
+
+RouteLane = Literal["LOCAL_ONLY", "CLOUD_FAST", "CLOUD_HEAVY"]
+
+
+class KevDecision(BaseModel):
+    """Routing and PII detection decision from `kev`."""
+
+    route: RouteLane = "LOCAL_ONLY"
+    has_pii: bool = False
+    pii_entities: list[str] = Field(default_factory=list)
+    reason: str = ""
+    confidence: float = Field(default=0.0, ge=0.0, le=1.0)
+
+
+class LatencyBreakdownMs(BaseModel):
+    """Per-stage wall-clock latency in milliseconds."""
+
+    mcp: int = 0
+    kev_route: int = 0
+    scrub: int = 0
+    cloud: int = 0
+    rehydrate: int = 0
+    total: int = 0
+
+
+class PrivacyInspectorMetadata(BaseModel):
+    """Full audit trace attached to every /v1/chat/completions response."""
+
+    mcp_tools_used: list[str] = Field(default_factory=list)
+    local_context_chunks_count: int = 0
+    local_context_preview: str = ""
+    kev_decision: KevDecision
+    raw_user_prompt: str
+    sanitized_payload: str
+    local_tokens_processed: int = 0
+    cloud_tokens_sent: int = 0
+    token_reduction_pct: float = 0.0
+    engine_used: str = ""
+    fallback_triggered: bool = False
+    latency_breakdown_ms: LatencyBreakdownMs
+
+
+# ---------------------------------------------------------------------------
+# OpenAI-Compatible Chat Completion Response
+# ---------------------------------------------------------------------------
+
+
+class ChatResponseMessage(BaseModel):
+    role: str = "assistant"
+    content: str
+
+
+class ChatCompletionChoice(BaseModel):
+    index: int = 0
+    message: ChatResponseMessage
+    finish_reason: str = "stop"
+
+
+class UsageInfo(BaseModel):
+    prompt_tokens: int = 0
+    completion_tokens: int = 0
+    total_tokens: int = 0
+
+
+class ChatCompletionResponse(BaseModel):
+    """OpenAI ChatCompletion response extended with `privacy_inspector`."""
+
+    id: str
+    object: str = "chat.completion"
+    created: int
+    model: str
+    choices: list[ChatCompletionChoice]
+    usage: UsageInfo
+    privacy_inspector: PrivacyInspectorMetadata
+
+
+# ---------------------------------------------------------------------------
+# Document Upload & Telemetry Responses
+# ---------------------------------------------------------------------------
+
+
+class UploadResponse(BaseModel):
+    filename: str
+    chunks_indexed: int
+    total_local_tokens: int
+    status: str = "indexed_locally"
+
+
+class ActiveEndpoints(BaseModel):
+    local_llm: str
+    embed: str
+    kev: str
+
+
+class TelemetryResponse(BaseModel):
+    cpu_per_core_pct: list[float]
+    cpu_total_pct: float
+    ram_used_gb: float
+    ram_total_gb: float
+    ram_pct: float
+    isolation_mode: str
+    active_endpoints: ActiveEndpoints
+    process_rss_mb: float | None = None
+    process_cpu_pct: float | None = None
+
+
+class HealthResponse(BaseModel):
+    status: str = "ok"
+    service: str = "vpn-of-intelligence"
+    indexed_documents: int = 0
+    indexed_chunks: int = 0
