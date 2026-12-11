@@ -79,14 +79,25 @@ export async function transcribeAudioBlob(blob: Blob): Promise<TranscriptionResu
   return res.json();
 }
 
-export async function synthesizeLocalSpeech(text: string): Promise<Blob> {
-  const res = await fetch(`${API_BASE_URL}/v1/audio/speech`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ input: text, speed: 1.0 }),
-  });
-  if (!res.ok) {
-    throw new Error(`Local TTS unavailable (${res.status})`);
+export async function synthesizeLocalSpeech(text: string, timeoutMs = 15000): Promise<Blob> {
+  const controller = new AbortController();
+  const timer = window.setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const res = await fetch(`${API_BASE_URL}/v1/audio/speech`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ input: text, speed: 1.0 }),
+      signal: controller.signal,
+    });
+    if (!res.ok) {
+      throw new Error(`Local TTS unavailable (${res.status})`);
+    }
+    const blob = await res.blob();
+    if (blob.size < 100) {
+      throw new Error("Local TTS returned empty audio");
+    }
+    return blob;
+  } finally {
+    window.clearTimeout(timer);
   }
-  return res.blob();
 }

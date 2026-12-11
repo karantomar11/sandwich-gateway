@@ -121,6 +121,29 @@ function stripMarkdownForBrowserSpeech(text: string): string {
     .trim();
 }
 
+function pickBestNaturalBrowserVoice(): SpeechSynthesisVoice | null {
+  if (typeof window === "undefined" || !("speechSynthesis" in window)) return null;
+  const voices = window.speechSynthesis.getVoices();
+  if (!voices.length) return null;
+  const preferred = [
+    "Google US English",
+    "Samantha",
+    "Ava (Enhanced)",
+    "Ava",
+    "Zoe",
+    "Allison",
+    "Natural",
+    "Enhanced",
+    "Microsoft Aria",
+    "Microsoft Jenny",
+  ];
+  for (const name of preferred) {
+    const match = voices.find((v) => v.name.includes(name) && v.lang.toLowerCase().startsWith("en"));
+    if (match) return match;
+  }
+  return voices.find((v) => v.lang.toLowerCase().startsWith("en")) || voices[0] || null;
+}
+
 export function ChatPane({
   messages,
   docs,
@@ -138,6 +161,7 @@ export function ChatPane({
   const [voiceNote, setVoiceNote] = useState<string | null>(null);
   const [autoSpeak, setAutoSpeak] = useState(false);
   const [speakingMessageId, setSpeakingMessageId] = useState<string | null>(null);
+  const [loadingAudioId, setLoadingAudioId] = useState<string | null>(null);
 
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
   const mediaStreamRef = useRef<MediaStream | null>(null);
@@ -185,23 +209,61 @@ export function ChatPane({
       window.speechSynthesis.cancel();
     }
     setSpeakingMessageId(null);
+    setLoadingAudioId(null);
+  }, []);
+
+  const speakWithBrowserFallback = useCallback((msgId: string, text: string) => {
+    if (typeof window === "undefined" || !("speechSynthesis" in window)) {
+      setSpeakingMessageId(null);
+      setLoadingAudioId(null);
+      return;
+    }
+    const clean = stripMarkdownForBrowserSpeech(text);
+    if (!clean) {
+      setSpeakingMessageId(null);
+      setLoadingAudioId(null);
+      return;
+    }
+    window.speechSynthesis.cancel();
+    const utter = new SpeechSynthesisUtterance(clean);
+    const bestVoice = pickBestNaturalBrowserVoice();
+    if (bestVoice) utter.voice = bestVoice;
+    utter.rate = 1.02;
+    utter.onstart = () => {
+      setLoadingAudioId(null);
+      setSpeakingMessageId(msgId);
+    };
+    utter.onend = () => {
+      setSpeakingMessageId(null);
+      setLoadingAudioId(null);
+    };
+    utter.onerror = () => {
+      setSpeakingMessageId(null);
+      setLoadingAudioId(null);
+    };
+    setLoadingAudioId(null);
+    setSpeakingMessageId(msgId);
+    window.speechSynthesis.speak(utter);
   }, []);
 
   const speakMessage = useCallback(
     async (msgId: string, text: string) => {
-      if (speakingMessageId === msgId) {
+      if (speakingMessageId === msgId || loadingAudioId === msgId) {
         stopSpeaking();
         return;
       }
       stopSpeaking();
-      setSpeakingMessageId(msgId);
+      setLoadingAudioId(msgId);
 
-      // 1. Try 100% local backend TTS (/v1/audio/speech -> Kokoro / Piper / macOS say / espeak-ng)
+      // Create Audio element synchronously inside click gesture to satisfy Chrome autoplay policy
+      const audio = new Audio();
+      audioPlayerRef.current = audio;
+
+      // 1. Try 100% local backend TTS (/v1/audio/speech -> Kokoro-82M / Piper / OS say)
       try {
-        const audioBlob = await synthesizeLocalSpeech(text);
+        const audioBlob = await synthesizeLocalSpeech(text, 15000);
         const url = URL.createObjectURL(audioBlob);
-        const audio = new Audio(url);
-        audioPlayerRef.current = audio;
+        audio.src = url;
         audio.onended = () => {
           URL.revokeObjectURL(url);
           setSpeakingMessageId(null);
@@ -209,31 +271,21 @@ export function ChatPane({
         };
         audio.onerror = () => {
           URL.revokeObjectURL(url);
-          setSpeakingMessageId(null);
           audioPlayerRef.current = null;
+          speakWithBrowserFallback(msgId, text);
         };
         await audio.play();
+        setLoadingAudioId(null);
+        setSpeakingMessageId(msgId);
         return;
       } catch {
-        // Fall back to local browser speechSynthesis
+        audioPlayerRef.current = null;
       }
 
-      if (typeof window !== "undefined" && "speechSynthesis" in window) {
-        const clean = stripMarkdownForBrowserSpeech(text);
-        if (!clean) {
-          setSpeakingMessageId(null);
-          return;
-        }
-        const utter = new SpeechSynthesisUtterance(clean);
-        utter.rate = 1.02;
-        utter.onend = () => setSpeakingMessageId(null);
-        utter.onerror = () => setSpeakingMessageId(null);
-        window.speechSynthesis.speak(utter);
-      } else {
-        setSpeakingMessageId(null);
-      }
+      // 2. Seamless natural browser voice fallback (Google US English / Samantha / Ava)
+      speakWithBrowserFallback(msgId, text);
     },
-    [speakingMessageId, stopSpeaking]
+    [loadingAudioId, speakingMessageId, speakWithBrowserFallback, stopSpeaking]
   );
 
   // Auto-read latest assistant reply when Auto-speak is ON
@@ -404,6 +456,7 @@ export function ChatPane({
           const isUser = msg.role === "user";
           const isSelected = !isUser && msg.id === selectedMessageId;
           const isSpeaking = speakingMessageId === msg.id;
+          const isLoadingAudio = loadingAudioId === msg.id;
           const inspector = msg.inspector;
 
           if (isUser) {
@@ -475,7 +528,12 @@ export function ChatPane({
                         : "border-line bg-paper text-ink-soft hover:text-ink hover:bg-mist"
                     }`}
                   >
-                    {isSpeaking ? (
+                    {isLoadingAudio ? (
+                      <>
+                        <Loader2 className="h-3 w-3 animate-spin" />
+                        <span>Loading…</span>
+                      </>
+                    ) : isSpeaking ? (
                       <>
                         <Square className="h-3 w-3 fill-current" />
                         <span>Stop</span>

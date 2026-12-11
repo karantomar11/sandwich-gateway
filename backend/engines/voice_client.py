@@ -254,13 +254,17 @@ async def synthesize_speech_locally(
 
     # 2. In-process Kokoro-82M neural TTS (human-like, fast on CPU, 100% local)
     try:
-        wav_bytes = await asyncio.to_thread(
-            _synthesize_with_kokoro_onnx,
-            spoken_text,
-            voice or settings.TTS_VOICE,
-            speed,
+        wav_bytes = await asyncio.wait_for(
+            asyncio.to_thread(
+                _synthesize_with_kokoro_onnx,
+                spoken_text,
+                voice or settings.TTS_VOICE,
+                speed,
+            ),
+            timeout=25.0,
         )
-        return wav_bytes, "audio/wav", f"local:kokoro-82m ({voice or settings.TTS_VOICE})"
+        if len(wav_bytes) > 100:
+            return wav_bytes, "audio/wav", f"local:kokoro-82m ({voice or settings.TTS_VOICE})"
     except ImportError:
         pass
     except Exception as exc:
