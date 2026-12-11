@@ -329,6 +329,9 @@ class LocalInferenceClient:
             "max_tokens": max_tokens,
             "stream": False,
         }
+        # Thinking models can spend all of max_tokens reasoning and return empty content.
+        if settings.LOCAL_REASONING_EFFORT:
+            body["reasoning_effort"] = settings.LOCAL_REASONING_EFFORT
         if json_mode:
             body["response_format"] = {"type": "json_object"}
 
