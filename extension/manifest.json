@@ -1,0 +1,38 @@
+{
+  "manifest_version": 3,
+  "name": "VPN of Intelligence — Zero-API Cloud Bridge",
+  "version": "0.1.0",
+  "description": "Zero-API background worker that bridges scrubbed prompts from the local Sandwich Gateway into your logged-in Gemini, ChatGPT, or Claude tab.",
+  "permissions": [
+    "tabs",
+    "scripting",
+    "storage",
+    "alarms"
+  ],
+  "host_permissions": [
+    "http://localhost:8000/*",
+    "https://gemini.google.com/*",
+    "https://chatgpt.com/*",
+    "https://claude.ai/*"
+  ],
+  "background": {
+    "service_worker": "background.js"
+  },
+  "content_scripts": [
+    {
+      "matches": [
+        "https://gemini.google.com/*",
+        "https://chatgpt.com/*",
+        "https://claude.ai/*"
+      ],
+      "js": [
+        "content.js"
+      ],
+      "run_at": "document_idle"
+    }
+  ],
+  "action": {
+    "default_title": "VPN of Intelligence Bridge",
+    "default_popup": "popup.html"
+  }
+}

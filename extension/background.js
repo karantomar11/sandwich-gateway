@@ -1,0 +1,299 @@
+/**
+ * VPN of Intelligence — Zero-API Chrome Bridge Service Worker (MV3)
+ * Polls http://localhost:8000/bridge/next every 500ms while enabled,
+ * dispatches scrubbed prompts to an already-open Gemini/ChatGPT/Claude tab,
+ * and posts results back to http://localhost:8000/bridge/result.
+ */
+
+const GATEWAY_BASE = "http://localhost:8000";
+const POLL_INTERVAL_MS = 500;
+const KEEPALIVE_ALARM = "sandwich_bridge_keepalive";
+
+const TARGET_DOMAINS = {
+  gemini: "gemini.google.com",
+  chatgpt: "chatgpt.com",
+  claude: "claude.ai",
+};
+
+let pollTimer = null;
+let isProcessingJob = false;
+
+async function ensureDefaults() {
+  const stored = await chrome.storage.local.get(["bridgeEnabled"]);
+  if (typeof stored.bridgeEnabled !== "boolean") {
+    await chrome.storage.local.set({ bridgeEnabled: true });
+  }
+}
+
+async function setStatusStorage(patch) {
+  await chrome.storage.local.set({
+    ...patch,
+    updatedAt: Date.now(),
+  });
+}
+
+async function findTargetTab(target) {
+  const domain = TARGET_DOMAINS[target] || TARGET_DOMAINS.gemini;
+  const tabs = await chrome.tabs.query({ url: `https://${domain}/*` });
+  if (!tabs || tabs.length === 0) {
+    return null;
+  }
+  // Prefer active tab in current window if available, else first matching tab
+  const active = tabs.find((t) => t.active) || tabs[0];
+  return active;
+}
+
+async function sendToTabWithInjection(tabId, message) {
+  try {
+    return await chrome.tabs.sendMessage(tabId, message);
+  } catch (err) {
+    // Tab may have been open before the extension was loaded; inject content.js and retry once.
+    await chrome.scripting.executeScript({
+      target: { tabId },
+      files: ["content.js"],
+    });
+    return await chrome.tabs.sendMessage(tabId, message);
+  }
+}
+
+async function postBridgeResult(jobId, content, provider, error = null) {
+  const body = {
+    job_id: jobId,
+    content: content || null,
+    error: error || null,
+    provider: provider || null,
+  };
+  const res = await fetch(`${GATEWAY_BASE}/bridge/result`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  });
+  if (!res.ok) {
+    throw new Error(`POST /bridge/result failed (${res.status})`);
+  }
+  return await res.json();
+}
+
+async function executeBridgeJob(job) {
+  const jobId = job.job_id;
+  const target = (job.target || "gemini").toLowerCase();
+  const prompt = job.sanitized_payload || job.prompt || "";
+  const preview = prompt.length > 180 ? `${prompt.slice(0, 180)}...` : prompt;
+
+  await setStatusStorage({
+    activeJob: { job_id: jobId, target, promptPreview: preview },
+    lastPromptPreview: preview,
+    lastTarget: target,
+    lastError: null,
+    lastStatus: `Running on ${target}...`,
+  });
+
+  const tab = await findTargetTab(target);
+  if (!tab || !tab.id) {
+    const errMsg = `Open a ${target} tab first`;
+    await setStatusStorage({
+      activeJob: null,
+      lastError: errMsg,
+      lastStatus: errMsg,
+    });
+    try {
+      await postBridgeResult(jobId, null, target, errMsg);
+    } catch (_) {
+      // Gateway may have already timed out
+    }
+    return;
+  }
+
+  try {
+    const result = await sendToTabWithInjection(tab.id, {
+      type: "EXECUTE_PROMPT",
+      job_id: jobId,
+      target,
+      prompt,
+    });
+
+    const responseText = result?.response_text?.trim();
+    if (!responseText) {
+      const errMsg = result?.error || `No reply scraped from ${target} tab`;
+      await setStatusStorage({
+        activeJob: null,
+        lastError: errMsg,
+        lastStatus: `Failed: ${errMsg}`,
+      });
+      await postBridgeResult(jobId, null, target, errMsg);
+      return;
+    }
+
+    await postBridgeResult(jobId, responseText, target, null);
+    await setStatusStorage({
+      activeJob: null,
+      lastError: null,
+      lastStatus: `Bridged via ${target} (${responseText.length} chars)`,
+      lastCompletedJobId: jobId,
+    });
+  } catch (err) {
+    const errMsg = err?.message || String(err);
+    await setStatusStorage({
+      activeJob: null,
+      lastError: errMsg,
+      lastStatus: `Error: ${errMsg}`,
+    });
+    try {
+      await postBridgeResult(jobId, null, target, errMsg);
+    } catch (_) {
+      // Ignore secondary network failure
+    }
+  }
+}
+
+async function pollOnce() {
+  if (isProcessingJob) return;
+
+  const { bridgeEnabled = true } = await chrome.storage.local.get(["bridgeEnabled"]);
+  if (!bridgeEnabled) return;
+
+  try {
+    const res = await fetch(`${GATEWAY_BASE}/bridge/next`, {
+      method: "GET",
+      cache: "no-store",
+    });
+    if (!res.ok) return;
+
+    const data = await res.json();
+    const hasJob =
+      data &&
+      data.job_id &&
+      (data.status === "job_available" || data.sanitized_payload || data.prompt);
+
+    if (!hasJob) return;
+
+    isProcessingJob = true;
+    try {
+      await executeBridgeJob(data);
+    } finally {
+      isProcessingJob = false;
+    }
+  } catch (_) {
+    // Local backend offline; silently retry on next 500ms tick
+  }
+}
+
+function startPollingLoop() {
+  if (pollTimer !== null) return;
+  pollTimer = setInterval(() => {
+    void pollOnce();
+  }, POLL_INTERVAL_MS);
+}
+
+async function handleManualGrab() {
+  const { activeJob, lastTarget = "gemini" } = await chrome.storage.local.get([
+    "activeJob",
+    "lastTarget",
+  ]);
+  const target = (activeJob?.target || lastTarget || "gemini").toLowerCase();
+  const tab = await findTargetTab(target);
+
+  if (!tab || !tab.id) {
+    const errMsg = `Open a ${target} tab first`;
+    await setStatusStorage({ lastError: errMsg, lastStatus: errMsg });
+    return { ok: false, error: errMsg };
+  }
+
+  try {
+    const res = await sendToTabWithInjection(tab.id, {
+      type: "MANUAL_GRAB",
+      target,
+      job_id: activeJob?.job_id || null,
+    });
+
+    const responseText = res?.response_text?.trim();
+    if (!responseText) {
+      const errMsg = res?.error || "Could not find an assistant reply on the page.";
+      await setStatusStorage({ lastError: errMsg });
+      return { ok: false, error: errMsg };
+    }
+
+    if (activeJob?.job_id) {
+      await postBridgeResult(activeJob.job_id, responseText, target, null);
+      await setStatusStorage({
+        activeJob: null,
+        lastError: null,
+        lastStatus: `Force-grabbed reply via ${target} (${responseText.length} chars)`,
+      });
+      return { ok: true, submitted: true, chars: responseText.length };
+    }
+
+    await setStatusStorage({
+      lastError: null,
+      lastStatus: `Grabbed latest ${target} reply (${responseText.length} chars, no active job)`,
+    });
+    return { ok: true, submitted: false, chars: responseText.length };
+  } catch (err) {
+    const errMsg = err?.message || String(err);
+    await setStatusStorage({ lastError: errMsg });
+    return { ok: false, error: errMsg };
+  }
+}
+
+// Lifecycle & keep-alive alarm so Chrome MV3 doesn't put polling to sleep
+chrome.runtime.onInstalled.addListener(async () => {
+  await ensureDefaults();
+  chrome.alarms.create(KEEPALIVE_ALARM, { periodInMinutes: 0.5 });
+  startPollingLoop();
+});
+
+chrome.runtime.onStartup.addListener(async () => {
+  await ensureDefaults();
+  chrome.alarms.create(KEEPALIVE_ALARM, { periodInMinutes: 0.5 });
+  startPollingLoop();
+});
+
+chrome.alarms.onAlarm.addListener((alarm) => {
+  if (alarm.name === KEEPALIVE_ALARM) {
+    startPollingLoop();
+    void pollOnce();
+  }
+});
+
+// Popup & content script message router
+chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
+  (async () => {
+    if (message?.type === "MANUAL_GRAB") {
+      const result = await handleManualGrab();
+      sendResponse(result);
+      return;
+    }
+
+    if (message?.type === "SET_BRIDGE_ENABLED") {
+      const enabled = Boolean(message.enabled);
+      await chrome.storage.local.set({ bridgeEnabled: enabled });
+      if (enabled) {
+        startPollingLoop();
+        void pollOnce();
+      }
+      sendResponse({ ok: true, bridgeEnabled: enabled });
+      return;
+    }
+
+    if (message?.type === "GET_TAB_STATUS") {
+      const target = (message.target || "gemini").toLowerCase();
+      const tab = await findTargetTab(target);
+      sendResponse({
+        ok: true,
+        target,
+        ready: Boolean(tab && tab.id),
+        tabTitle: tab?.title || null,
+      });
+      return;
+    }
+
+    sendResponse({ ok: false, error: "Unknown message type" });
+  })();
+  return true;
+});
+
+// Start immediately on service worker evaluation
+void ensureDefaults().then(() => {
+  chrome.alarms.create(KEEPALIVE_ALARM, { periodInMinutes: 0.5 });
+  startPollingLoop();
+});
