@@ -2,11 +2,13 @@
  * VPN of Intelligence — Zero-API Chrome Bridge Service Worker (MV3)
  * Polls http://localhost:8000/bridge/next every 500ms while enabled,
  * dispatches scrubbed prompts to an already-open Gemini/ChatGPT/Claude tab,
- * and posts results back to http://localhost:8000/bridge/result.
+ * keeps MV3 alive during long cloud replies (up to 90s), and posts results
+ * back to http://localhost:8000/bridge/result.
  */
 
 const GATEWAY_BASE = "http://localhost:8000";
 const POLL_INTERVAL_MS = 500;
+const HEARTBEAT_INTERVAL_MS = 10000;
 const KEEPALIVE_ALARM = "sandwich_bridge_keepalive";
 
 const TARGET_DOMAINS = {
@@ -17,6 +19,7 @@ const TARGET_DOMAINS = {
 
 let pollTimer = null;
 let isProcessingJob = false;
+const submittedJobIds = new Set();
 
 async function ensureDefaults() {
   const stored = await chrome.storage.local.get(["bridgeEnabled"]);
@@ -38,7 +41,6 @@ async function findTargetTab(target) {
   if (!tabs || tabs.length === 0) {
     return null;
   }
-  // Prefer active tab in current window if available, else first matching tab
   const active = tabs.find((t) => t.active) || tabs[0];
   return active;
 }
@@ -46,8 +48,7 @@ async function findTargetTab(target) {
 async function sendToTabWithInjection(tabId, message) {
   try {
     return await chrome.tabs.sendMessage(tabId, message);
-  } catch (err) {
-    // Tab may have been open before the extension was loaded; inject content.js and retry once.
+  } catch (_) {
     await chrome.scripting.executeScript({
       target: { tabId },
       files: ["content.js"],
@@ -56,7 +57,16 @@ async function sendToTabWithInjection(tabId, message) {
   }
 }
 
-async function postBridgeResult(jobId, content, provider, error = null) {
+async function postBridgeResultOnce(jobId, content, provider, error = null) {
+  if (!jobId || submittedJobIds.has(jobId)) {
+    return false;
+  }
+  submittedJobIds.add(jobId);
+  if (submittedJobIds.size > 100) {
+    const oldest = submittedJobIds.values().next().value;
+    submittedJobIds.delete(oldest);
+  }
+
   const body = {
     job_id: jobId,
     content: content || null,
@@ -71,7 +81,7 @@ async function postBridgeResult(jobId, content, provider, error = null) {
   if (!res.ok) {
     throw new Error(`POST /bridge/result failed (${res.status})`);
   }
-  return await res.json();
+  return true;
 }
 
 async function executeBridgeJob(job) {
@@ -85,7 +95,7 @@ async function executeBridgeJob(job) {
     lastPromptPreview: preview,
     lastTarget: target,
     lastError: null,
-    lastStatus: `Running on ${target}...`,
+    lastStatus: `Waiting for ${target} reply...`,
   });
 
   const tab = await findTargetTab(target);
@@ -97,12 +107,17 @@ async function executeBridgeJob(job) {
       lastStatus: errMsg,
     });
     try {
-      await postBridgeResult(jobId, null, target, errMsg);
+      await postBridgeResultOnce(jobId, null, target, errMsg);
     } catch (_) {
       // Gateway may have already timed out
     }
     return;
   }
+
+  // Keep MV3 service worker awake while waiting up to 85s for slow cloud reasoning
+  const heartbeat = setInterval(() => {
+    void chrome.runtime.getPlatformInfo();
+  }, HEARTBEAT_INTERVAL_MS);
 
   try {
     const result = await sendToTabWithInjection(tab.id, {
@@ -112,6 +127,11 @@ async function executeBridgeJob(job) {
       prompt,
     });
 
+    if (submittedJobIds.has(jobId)) {
+      // Already delivered via BRIDGE_JOB_RESULT backup message
+      return;
+    }
+
     const responseText = result?.response_text?.trim();
     if (!responseText) {
       const errMsg = result?.error || `No reply scraped from ${target} tab`;
@@ -120,11 +140,11 @@ async function executeBridgeJob(job) {
         lastError: errMsg,
         lastStatus: `Failed: ${errMsg}`,
       });
-      await postBridgeResult(jobId, null, target, errMsg);
+      await postBridgeResultOnce(jobId, null, target, errMsg);
       return;
     }
 
-    await postBridgeResult(jobId, responseText, target, null);
+    await postBridgeResultOnce(jobId, responseText, target, null);
     await setStatusStorage({
       activeJob: null,
       lastError: null,
@@ -132,6 +152,7 @@ async function executeBridgeJob(job) {
       lastCompletedJobId: jobId,
     });
   } catch (err) {
+    if (submittedJobIds.has(jobId)) return;
     const errMsg = err?.message || String(err);
     await setStatusStorage({
       activeJob: null,
@@ -139,10 +160,12 @@ async function executeBridgeJob(job) {
       lastStatus: `Error: ${errMsg}`,
     });
     try {
-      await postBridgeResult(jobId, null, target, errMsg);
+      await postBridgeResultOnce(jobId, null, target, errMsg);
     } catch (_) {
       // Ignore secondary network failure
     }
+  } finally {
+    clearInterval(heartbeat);
   }
 }
 
@@ -214,7 +237,7 @@ async function handleManualGrab() {
     }
 
     if (activeJob?.job_id) {
-      await postBridgeResult(activeJob.job_id, responseText, target, null);
+      await postBridgeResultOnce(activeJob.job_id, responseText, target, null);
       await setStatusStorage({
         activeJob: null,
         lastError: null,
@@ -235,7 +258,6 @@ async function handleManualGrab() {
   }
 }
 
-// Lifecycle & keep-alive alarm so Chrome MV3 doesn't put polling to sleep
 chrome.runtime.onInstalled.addListener(async () => {
   await ensureDefaults();
   chrome.alarms.create(KEEPALIVE_ALARM, { periodInMinutes: 0.5 });
@@ -255,9 +277,38 @@ chrome.alarms.onAlarm.addListener((alarm) => {
   }
 });
 
-// Popup & content script message router
 chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
   (async () => {
+    if (message?.type === "BRIDGE_JOB_RESULT" && message.job_id) {
+      const target = (message.target || "gemini").toLowerCase();
+      const responseText = message.response_text?.trim();
+      try {
+        if (responseText) {
+          const submitted = await postBridgeResultOnce(message.job_id, responseText, target, null);
+          if (submitted) {
+            await setStatusStorage({
+              activeJob: null,
+              lastError: null,
+              lastStatus: `Bridged via ${target} (${responseText.length} chars)`,
+              lastCompletedJobId: message.job_id,
+            });
+          }
+        } else {
+          const errMsg = message.error || `No reply scraped from ${target} tab`;
+          await postBridgeResultOnce(message.job_id, null, target, errMsg);
+          await setStatusStorage({
+            activeJob: null,
+            lastError: errMsg,
+            lastStatus: `Failed: ${errMsg}`,
+          });
+        }
+        sendResponse({ ok: true });
+      } catch (err) {
+        sendResponse({ ok: false, error: err?.message || String(err) });
+      }
+      return;
+    }
+
     if (message?.type === "MANUAL_GRAB") {
       const result = await handleManualGrab();
       sendResponse(result);
@@ -292,7 +343,6 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
   return true;
 });
 
-// Start immediately on service worker evaluation
 void ensureDefaults().then(() => {
   chrome.alarms.create(KEEPALIVE_ALARM, { periodInMinutes: 0.5 });
   startPollingLoop();

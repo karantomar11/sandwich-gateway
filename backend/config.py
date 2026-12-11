@@ -48,7 +48,7 @@ class Settings(BaseSettings):
     # Cloud Transport: "api" (OpenAI/Gemini API) or "bridge" (Zero-API Chrome Extension queue)
     CLOUD_TRANSPORT: Literal["api", "bridge"] = "api"
     BRIDGE_TARGET: Literal["gemini", "chatgpt", "claude"] = "gemini"
-    BRIDGE_TIMEOUT_SECONDS: float = 25.0
+    BRIDGE_TIMEOUT_SECONDS: float = 90.0
 
     # Cloud Reasoning Lanes (OpenAI / Gemini OpenAI-compatible endpoints)
     CLOUD_FAST_URL: str = "https://generativelanguage.googleapis.com/v1beta/openai"
@@ -59,8 +59,8 @@ class Settings(BaseSettings):
     CLOUD_HEAVY_MODEL: str = "gemini-2.5-pro"
     CLOUD_HEAVY_API_KEY: str = ""
 
-    # Hard 15-second watchdog for any cloud API request
-    CLOUD_TIMEOUT_SECONDS: float = 15.0
+    # Watchdog timeout for any cloud API request
+    CLOUD_TIMEOUT_SECONDS: float = 45.0
 
     # Local Document Chunking, Retrieval & Selective MCP
     CHUNK_TARGET_TOKENS: int = 400

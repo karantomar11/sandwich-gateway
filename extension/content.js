@@ -25,6 +25,11 @@
         'button[aria-label*="Send"]',
         "button.send-button",
       ],
+      stopButton: [
+        'button[aria-label*="Stop"]',
+        'button[aria-label*="stop"]',
+        "button.stop-button",
+      ],
       assistantMessages: [
         "model-response .markdown",
         "model-response message-content",
@@ -44,6 +49,10 @@
         'button[aria-label="Send prompt"]',
         'button[aria-label*="Send"]',
       ],
+      stopButton: [
+        'button[data-testid="stop-button"]',
+        'button[aria-label*="Stop"]',
+      ],
       assistantMessages: [
         'div[data-message-author-role="assistant"] .markdown',
         'div[data-message-author-role="assistant"]',
@@ -61,6 +70,10 @@
         'button[aria-label="Send message"]',
         'button[aria-label*="Send"]',
       ],
+      stopButton: [
+        'button[aria-label*="Stop"]',
+        '[data-is-streaming="true"]',
+      ],
       assistantMessages: [
         ".font-claude-message",
         'div[data-is-streaming] .font-claude-message',
@@ -69,9 +82,10 @@
     },
   };
 
-  const STABILITY_DEBOUNCE_MS = 2000;
-  const HARD_MAX_WAIT_MS = 22000;
-  const SEND_DELAY_MS = 200;
+  const PERIODIC_CHECK_MS = 500;
+  const STABILITY_DEBOUNCE_MS = 2500;
+  const HARD_MAX_WAIT_MS = 85000; // Matches backend 90s BRIDGE_TIMEOUT_SECONDS
+  const SEND_DELAY_MS = 250;
 
   function detectProvider(explicitTarget) {
     if (explicitTarget && SELECTORS[explicitTarget]) return explicitTarget;
@@ -83,11 +97,26 @@
   }
 
   function queryFirst(selectorList) {
-    for (const sel of selectorList) {
+    for (const sel of selectorList || []) {
       const el = document.querySelector(sel);
       if (el) return el;
     }
     return null;
+  }
+
+  function isElementVisible(el) {
+    if (!el) return false;
+    const style = window.getComputedStyle(el);
+    return style.display !== "none" && style.visibility !== "hidden" && el.offsetParent !== null;
+  }
+
+  function isStillGenerating(provider) {
+    const stopList = SELECTORS[provider]?.stopButton || [];
+    for (const sel of stopList) {
+      const el = document.querySelector(sel);
+      if (el && isElementVisible(el)) return true;
+    }
+    return false;
   }
 
   function queryAssistantNodes(provider) {
@@ -133,7 +162,6 @@
     p.textContent = promptText;
     editor.appendChild(p);
 
-    // Move caret to end so frameworks register content
     const selection = window.getSelection();
     if (selection) {
       const range = document.createRange();
@@ -160,7 +188,6 @@
       return;
     }
 
-    // Enter-key fallback
     editor.dispatchEvent(
       new KeyboardEvent("keydown", {
         key: "Enter",
@@ -176,16 +203,16 @@
   function waitForStableReply(provider, baselineCount, baselineLastText) {
     return new Promise((resolve) => {
       let lastSeenText = "";
-      let debounceTimer = null;
+      let lastChangeAt = 0;
       let finished = false;
 
       const finish = (text) => {
         if (finished) return;
         finished = true;
         observer.disconnect();
-        clearTimeout(debounceTimer);
+        clearInterval(periodicTimer);
         clearTimeout(hardCapTimer);
-        resolve(text.trim());
+        resolve((text || "").trim());
       };
 
       const checkLatest = () => {
@@ -199,12 +226,17 @@
         if (!hasNewNode && !changedLastNode) return;
         if (!latestText) return;
 
+        const now = Date.now();
         if (latestText !== lastSeenText) {
           lastSeenText = latestText;
-          clearTimeout(debounceTimer);
-          debounceTimer = setTimeout(() => {
-            finish(lastSeenText);
-          }, STABILITY_DEBOUNCE_MS);
+          lastChangeAt = now;
+          return;
+        }
+
+        // Only finish once text has been stable for STABILITY_DEBOUNCE_MS
+        // AND the provider is no longer showing an active Stop/Streaming indicator.
+        if (lastSeenText && now - lastChangeAt >= STABILITY_DEBOUNCE_MS && !isStillGenerating(provider)) {
+          finish(lastSeenText);
         }
       };
 
@@ -218,7 +250,12 @@
         characterData: true,
       });
 
-      // Hard 22-second max cap so the backend's 25-second bridge watchdog always gets a reply
+      // Periodic 500ms polling catches streaming completions even when DOM mutations pause
+      const periodicTimer = setInterval(() => {
+        checkLatest();
+      }, PERIODIC_CHECK_MS);
+
+      // Hard 85-second max cap (just under backend's 90s bridge timeout)
       const hardCapTimer = setTimeout(() => {
         checkLatest();
         if (lastSeenText) {
@@ -254,11 +291,25 @@
     triggerSend(provider, editor);
 
     const replyText = await waitForStableReply(provider, baselineCount, baselineLastText);
-    return {
+    const payload = {
       job_id: message.job_id,
+      target: provider,
       response_text: replyText,
       error: replyText ? null : `Timed out waiting for ${provider} response.`,
     };
+
+    // Belt-and-suspenders: push result via runtime message in case the original
+    // sendMessage channel closed during a long (30-85s) cloud generation.
+    try {
+      await chrome.runtime.sendMessage({
+        type: "BRIDGE_JOB_RESULT",
+        ...payload,
+      });
+    } catch (_) {
+      // Primary sendResponse path will still deliver the result
+    }
+
+    return payload;
   }
 
   function grabLatestReply(message) {
