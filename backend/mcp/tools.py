@@ -171,14 +171,12 @@ async def select_and_run_mcp_tools(
         if score >= threshold:
             selected_specs.append(spec)
 
-    # If user explicitly has uploaded docs enabled and prompt references a doc/file/PDF,
-    # ensure `search_local_docs` is activated even with short prompts.
-    lower_q = user_prompt.lower()
-    doc_hints = ("doc", "pdf", "file", "contract", "uploaded", "brief", "spec", "report", "summary", "summarize")
+    # Whenever the user has actively uploaded local documents and use_local_docs is enabled,
+    # always ensure `search_local_docs` is selected so follow-up questions (in any language)
+    # never miss the uploaded PDF while still skipping irrelevant MCP tools.
     if (
         use_local_docs
         and doc_store.chunk_count > 0
-        and any(h in lower_q for h in doc_hints)
         and all(s.name != "search_local_docs" for s in selected_specs)
     ):
         doc_spec = next(s for s in MCP_TOOL_REGISTRY if s.name == "search_local_docs")
