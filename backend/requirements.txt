@@ -7,5 +7,6 @@ numpy>=1.26.4
 pymupdf>=1.24.10
 psutil>=6.1.0
 python-multipart>=0.0.12
-# Optional: 100% local OpenAI Whisper STT (pip install faster-whisper)
+# Optional: 100% local OpenAI Whisper STT + human-like Kokoro-82M neural TTS
 # faster-whisper>=1.1.0
+# kokoro-onnx>=0.4.0

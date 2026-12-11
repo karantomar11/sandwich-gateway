@@ -20,6 +20,14 @@ logger = logging.getLogger(__name__)
 
 _FASTER_WHISPER_MODEL = None
 _OPENAI_WHISPER_MODEL = None
+_KOKORO_INSTANCE = None
+
+_KOKORO_MODEL_URL = (
+    "https://github.com/thewh1teagle/kokoro-onnx/releases/download/model-files-v1.0/kokoro-v1.0.onnx"
+)
+_KOKORO_VOICES_URL = (
+    "https://github.com/thewh1teagle/kokoro-onnx/releases/download/model-files-v1.0/voices-v1.0.bin"
+)
 
 
 class VoiceEngineUnavailableError(RuntimeError):
@@ -161,17 +169,61 @@ async def transcribe_audio_locally(
 # ---------------------------------------------------------------------------
 
 
+def _synthesize_with_kokoro_onnx(spoken_text: str, voice: str, speed: float) -> bytes:
+    """In-process neural TTS via Kokoro-82M (kokoro-onnx) — human-like, 100% local on CPU."""
+    global _KOKORO_INSTANCE
+    import io
+    import wave
+    import numpy as np
+    from kokoro_onnx import Kokoro  # type: ignore[import-not-found]
+
+    cache_dir = Path.home() / ".cache" / "sandwich-gateway" / "kokoro"
+    model_path = cache_dir / "kokoro-v1.0.onnx"
+    voices_path = cache_dir / "voices-v1.0.bin"
+
+    if not model_path.exists() or not voices_path.exists():
+        import urllib.request
+
+        cache_dir.mkdir(parents=True, exist_ok=True)
+        if not model_path.exists():
+            logger.info("Downloading Kokoro-82M ONNX model (one-time local cache)...")
+            urllib.request.urlretrieve(_KOKORO_MODEL_URL, model_path)
+        if not voices_path.exists():
+            logger.info("Downloading Kokoro-82M voice pack (one-time local cache)...")
+            urllib.request.urlretrieve(_KOKORO_VOICES_URL, voices_path)
+
+    if _KOKORO_INSTANCE is None:
+        logger.info("Loading local Kokoro-82M neural TTS engine...")
+        _KOKORO_INSTANCE = Kokoro(str(model_path), str(voices_path))
+
+    samples, sample_rate = _KOKORO_INSTANCE.create(
+        spoken_text,
+        voice=voice or settings.TTS_VOICE or "af_heart",
+        speed=speed,
+        lang="en-us",
+    )
+    pcm16 = (np.clip(samples, -1.0, 1.0) * 32767.0).astype(np.int16)
+    buf = io.BytesIO()
+    with wave.open(buf, "wb") as wf:
+        wf.setnchannels(1)
+        wf.setsampwidth(2)
+        wf.setframerate(int(sample_rate))
+        wf.writeframes(pcm16.tobytes())
+    return buf.getvalue()
+
+
 async def synthesize_speech_locally(
     text: str,
     voice: str | None = None,
     speed: float = 1.0,
 ) -> tuple[bytes, str, str]:
-    """Generate spoken audio strictly on-device.
+    """Generate human-like spoken audio strictly on-device.
 
     Priority:
       1. Local TTS_URL (OpenAI-compatible Kokoro-FastAPI / Piper / OpenedAI-Speech)
-      2. Local `piper` neural TTS CLI (if PIPER_MODEL_PATH configured)
-      3. Native offline OS TTS (`say` + `afconvert` on macOS, `espeak-ng`/`espeak` on Linux)
+      2. In-process Kokoro-82M neural TTS (`kokoro-onnx` — natural human voice on CPU)
+      3. Local `piper` neural TTS CLI (if PIPER_MODEL_PATH configured)
+      4. Native offline OS TTS (`say -v Samantha` on macOS, `espeak-ng`/`espeak` on Linux)
     Returns:
       (audio_bytes, media_type, engine_used)
     """
@@ -198,7 +250,21 @@ async def synthesize_speech_locally(
                 media = resp.headers.get("content-type", "audio/mpeg")
                 return resp.content, media, f"tts_server:{settings.TTS_MODEL}"
         except Exception as exc:
-            logger.warning("Local TTS_URL (%s) failed (%s); falling back to local CLI TTS.", base, exc)
+            logger.warning("Local TTS_URL (%s) failed (%s); trying in-process Kokoro-82M.", base, exc)
+
+    # 2. In-process Kokoro-82M neural TTS (human-like, fast on CPU, 100% local)
+    try:
+        wav_bytes = await asyncio.to_thread(
+            _synthesize_with_kokoro_onnx,
+            spoken_text,
+            voice or settings.TTS_VOICE,
+            speed,
+        )
+        return wav_bytes, "audio/wav", f"local:kokoro-82m ({voice or settings.TTS_VOICE})"
+    except ImportError:
+        pass
+    except Exception as exc:
+        logger.warning("In-process Kokoro-82M TTS failed (%s); falling back to CLI/OS TTS.", exc)
 
     # 2. Local Piper neural TTS CLI (Linux / macOS)
     piper_bin = shutil.which(settings.PIPER_BIN)
@@ -235,7 +301,7 @@ async def synthesize_speech_locally(
         os.close(wav_fd)
         try:
             rate = max(120, min(280, int(round(185 * speed))))
-            say_cmd = ["say", "-r", str(rate), "-o", aiff_path, spoken_text]
+            say_cmd = ["say", "-v", "Samantha", "-r", str(rate), "-o", aiff_path, spoken_text]
             p1 = await asyncio.create_subprocess_exec(*say_cmd)
             await asyncio.wait_for(p1.communicate(), timeout=20.0)
             if p1.returncode == 0:
