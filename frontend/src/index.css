@@ -9,9 +9,47 @@
     height: 100%;
     overflow: hidden;
   }
+
+  body {
+    @apply bg-milk font-sans text-ink antialiased;
+  }
+
+  ::selection {
+    @apply bg-lime text-forest-deep;
+  }
 }
 
-/* Subtle dark scrollbars for independent split-pane scrolling */
+@layer components {
+  /* White rounded surface used for the panes and inspector cards */
+  .card {
+    @apply rounded-card bg-paper shadow-card;
+  }
+
+  /* Card title: plain, sentence case, like an app screen label */
+  .label {
+    @apply text-[13.5px] font-semibold text-ink;
+  }
+
+  /* Big uppercase grotesk headline in soft grey */
+  .headline {
+    @apply font-display font-semibold uppercase leading-[0.95] tracking-[-0.035em] text-ink-soft;
+  }
+
+  .pill {
+    @apply inline-flex items-center gap-1.5 rounded-full border border-line bg-paper px-3 py-1.5 text-[12.5px] font-medium text-ink;
+  }
+
+  /* Small status badge, like "PAID" */
+  .badge {
+    @apply inline-flex items-center rounded-md px-2 py-0.5 text-[11px] font-medium uppercase tracking-[0.04em];
+  }
+
+  /* Frosted floating card */
+  .glass {
+    @apply rounded-tile border border-white/70 bg-gradient-to-br from-white/85 to-lime-pale/70 shadow-glass backdrop-blur-xl;
+  }
+}
+
 ::-webkit-scrollbar {
   width: 6px;
   height: 6px;
@@ -22,10 +60,20 @@
 }
 
 ::-webkit-scrollbar-thumb {
-  background: #27272a;
+  background: #dedad3;
   border-radius: 9999px;
 }
 
 ::-webkit-scrollbar-thumb:hover {
-  background: #3f3f46;
+  background: #c4c0b8;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
 }

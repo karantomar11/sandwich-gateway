@@ -34,14 +34,26 @@ export const INITIAL_MOCK_DOCS: UploadedDoc[] = [
   },
 ];
 
-export function generateMockTelemetry(): TelemetrySnapshot {
+/** `gpuBusy`: the local model is working, so the demo GPU reads high. */
+export function generateMockTelemetry(gpuBusy = false): TelemetrySnapshot {
   const cores = Array.from({ length: 16 }, (_, idx) => {
     const base = idx < 4 ? 38 : idx < 8 ? 22 : 11;
     const jitter = Math.round((Math.random() - 0.45) * 18);
     return Math.max(2, Math.min(96, base + jitter));
   });
   const total = Math.round((cores.reduce((a, b) => a + b, 0) / cores.length) * 10) / 10;
+  const gpuUtil = gpuBusy
+    ? Math.round(64 + Math.random() * 26)
+    : Math.round(3 + Math.random() * 7);
   return {
+    gpu: {
+      name: "AMD Radeon 890M",
+      vendor: "amd",
+      util_pct: gpuUtil,
+      mem_used_gb: gpuBusy ? 5.6 : 2.1,
+      mem_total_gb: 16,
+      source: "demo",
+    },
     cpu_per_core_pct: cores,
     cpu_total_pct: total,
     ram_used_gb: 11.4,

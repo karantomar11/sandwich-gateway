@@ -1,16 +1,9 @@
 import { useEffect, useRef, useState } from "react";
-import {
-  Bot,
-  Loader2,
-  Mic,
-  MicOff,
-  Send,
-  Shield,
-  User,
-  Zap,
-} from "lucide-react";
-import type { ChatThreadItem, PrivacyInspectorMetadata, UploadedDoc } from "../types";
+import { ArrowUp, Cloud, Laptop, Mic, MicOff, ShieldCheck } from "lucide-react";
+import type { ChatThreadItem, UploadedDoc } from "../types";
 import { DEMO_PROMPTS } from "../mockData";
+import { LaneChip, LANES, LogoTile, formatMs } from "../lib/brand";
+import { Markdown } from "../lib/markdown";
 import { VaultBar } from "./VaultBar";
 
 interface ChatPaneProps {
@@ -43,26 +36,63 @@ interface SpeechRecognitionLike {
   onend: (() => void) | null;
 }
 
-function RoutePill({ inspector }: { inspector: PrivacyInspectorMetadata }) {
-  const route = inspector.kev_decision.route;
-  if (route === "LOCAL_ONLY") {
-    return (
-      <span className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[10px] font-semibold bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">
-        100% LOCAL AMD
-      </span>
-    );
-  }
-  if (route === "CLOUD_FAST") {
-    return (
-      <span className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[10px] font-semibold bg-sky-500/15 text-sky-300 border border-sky-500/30">
-        CLOUD FAST
-      </span>
-    );
-  }
+// Friendlier names for the built-in demo prompts (ids come from mockData.ts)
+const DEMO_LABELS: Record<string, string> = {
+  email: "Draft a follow-up email",
+  summary: "Summarize the risks in my PDF",
+  ml_arch: "Design a training pipeline",
+};
+
+function MakingSandwich() {
   return (
-    <span className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[10px] font-semibold bg-violet-500/15 text-violet-300 border border-violet-500/30">
-      CLOUD HEAVY
-    </span>
+    <div className="flex items-center gap-3 animate-rise">
+      <div className="h-9 w-9 rounded-[11px] bg-lime flex flex-col items-center justify-center gap-[3px]">
+        <span className="h-[4px] w-5 rounded-sm bg-forest animate-stack" />
+        <span className="h-[2.5px] w-3.5 rounded-sm bg-forest animate-stack" style={{ animationDelay: "0.15s" }} />
+        <span className="h-[4px] w-5 rounded-sm bg-forest animate-stack" style={{ animationDelay: "0.3s" }} />
+      </div>
+      <div className="text-[13px] text-ink-soft">
+        <span className="font-semibold text-ink">Making the sandwich…</span> route, filter, compress
+      </div>
+    </div>
+  );
+}
+
+const PROMISES = [
+  { icon: Laptop, label: "Easy tasks", value: "On device" },
+  { icon: ShieldCheck, label: "Private details", value: "Stay here" },
+  { icon: Cloud, label: "Hard tasks", value: "Compressed" },
+];
+
+function EmptyHero() {
+  return (
+    <div className="relative flex-1 min-h-[360px] rounded-[24px] bg-lime p-8 flex flex-col justify-end overflow-hidden animate-rise">
+      {/* Floating frosted tiles, like a phone widget */}
+      <div className="glass absolute right-6 top-6 grid grid-cols-3 gap-2 p-2">
+        {PROMISES.map(({ icon: Icon, label, value }) => (
+          <div key={label} className="w-[104px] rounded-[14px] bg-lime/90 px-3 py-3 text-center">
+            <Icon className="mx-auto h-5 w-5 text-forest" strokeWidth={2.25} />
+            <div className="mt-1.5 text-[11px] text-forest-deep/70">{label}</div>
+            <div className="mt-0.5 text-[13.5px] font-semibold text-forest-deep">{value}</div>
+          </div>
+        ))}
+      </div>
+
+      <h2 className="headline text-[54px]">
+        Easy work
+        <br />
+        stays here.
+        <br />
+        <span className="text-forest">The cloud gets</span>
+        <br />
+        <span className="text-forest">only what matters.</span>
+      </h2>
+      <p className="mt-5 max-w-[470px] text-[14px] leading-relaxed text-forest-deep/80">
+        Ask anything. A small model on this laptop decides if it can answer by itself. If it
+        can't, it keeps only the relevant parts, compresses them and removes your private
+        details, so the cloud sees a fraction of the tokens.
+      </p>
+    </div>
   );
 }
 
@@ -127,169 +157,138 @@ export function ChatPane({
   };
 
   return (
-    <section className="w-[55%] h-full flex flex-col border-r border-zinc-800 bg-zinc-950 min-w-0">
-      {/* Local Document Vault Bar */}
+    <section
+      className="card w-[56%] h-full flex flex-col min-w-0 overflow-hidden animate-rise"
+      style={{ animationDelay: "80ms" }}
+    >
       <VaultBar docs={docs} uploading={uploading} onUploadFiles={onUploadFiles} />
 
-      {/* Scrollable Chat Thread */}
-      <div className="flex-1 overflow-y-auto px-4 py-3 space-y-3">
-        {messages.length === 0 && (
-          <div className="h-full flex flex-col items-center justify-center text-center px-6 py-8">
-            <div className="h-11 w-11 rounded-xl bg-emerald-500/10 border border-emerald-500/25 flex items-center justify-center mb-3">
-              <Shield className="w-5 h-5 text-emerald-400" />
-            </div>
-            <h2 className="text-sm font-semibold text-zinc-100">
-              Private Local-First AI Workspace
-            </h2>
-            <p className="mt-1 text-xs text-zinc-400 max-w-md leading-relaxed">
-              Drop a confidential PDF above or pick one of the 3 stage demo prompts below.
-              Selective MCP retrieves only relevant local context, and PII never leaves your AMD laptop.
-            </p>
-          </div>
-        )}
+      {/* Thread */}
+      <div className="flex-1 overflow-y-auto px-6 py-5 flex flex-col gap-6">
+        {messages.length === 0 && <EmptyHero />}
 
         {messages.map((msg) => {
           const isUser = msg.role === "user";
           const isSelected = !isUser && msg.id === selectedMessageId;
           const inspector = msg.inspector;
 
-          return (
-            <div
-              key={msg.id}
-              className={`flex gap-2.5 ${isUser ? "justify-end" : "justify-start"}`}
-            >
-              {!isUser && (
-                <div className="h-7 w-7 rounded-lg bg-zinc-900 border border-zinc-800 flex items-center justify-center shrink-0 mt-0.5">
-                  <Bot className="w-3.5 h-3.5 text-emerald-400" />
+          if (isUser) {
+            return (
+              <div key={msg.id} className="flex justify-end animate-rise">
+                <div className="max-w-[78%] rounded-[20px] rounded-br-md bg-mist px-4 py-3 text-[14px] leading-relaxed text-ink whitespace-pre-wrap break-words">
+                  {msg.content}
                 </div>
-              )}
+              </div>
+            );
+          }
 
+          return (
+            <div key={msg.id} className="flex gap-3 animate-rise">
+              <LogoTile size={36} />
               <div
+                role={inspector ? "button" : undefined}
+                tabIndex={inspector ? 0 : undefined}
                 onClick={() => {
-                  if (!isUser && inspector) onSelectMessage(msg.id);
+                  if (inspector) onSelectMessage(msg.id);
                 }}
-                className={`max-w-[85%] rounded-xl px-3.5 py-2.5 text-[13px] leading-relaxed ${
-                  isUser
-                    ? "bg-zinc-800/90 text-zinc-100 border border-zinc-700/70"
-                    : `bg-zinc-900 text-zinc-200 border transition-colors ${
-                        inspector ? "cursor-pointer" : ""
-                      } ${
-                        isSelected
-                          ? "border-emerald-500/50 ring-1 ring-emerald-500/20"
-                          : "border-zinc-800 hover:border-zinc-700"
-                      }`
+                onKeyDown={(e) => {
+                  if (inspector && (e.key === "Enter" || e.key === " ")) {
+                    e.preventDefault();
+                    onSelectMessage(msg.id);
+                  }
+                }}
+                className={`min-w-0 flex-1 rounded-[20px] border px-4 py-3 text-[14px] leading-relaxed text-ink transition-all ${
+                  inspector ? "cursor-pointer" : ""
+                } ${
+                  isSelected
+                    ? "border-forest/25 bg-lime-pale/60 ring-2 ring-lime"
+                    : "border-transparent hover:border-line hover:bg-mist/50"
                 }`}
               >
-                <div className="whitespace-pre-wrap break-words">{msg.content}</div>
+                <div className="break-words">
+                  <Markdown text={msg.content} />
+                </div>
 
-                {/* Compact Assistant Metadata Footer */}
-                {!isUser && inspector && (
-                  <div className="mt-2.5 pt-2 border-t border-zinc-800/90 flex items-center flex-wrap gap-1.5 text-[10px] text-zinc-400">
-                    <RoutePill inspector={inspector} />
-                    <span>•</span>
-                    <span className="font-mono text-zinc-300">
-                      MCP:{" "}
-                      {inspector.selected_mcp_tools.length > 0
-                        ? inspector.selected_mcp_tools.join(", ")
-                        : "none"}
+                {inspector && (
+                  <div className="mt-3 flex items-center flex-wrap gap-2 text-[12.5px] text-ink-soft">
+                    <LaneChip route={inspector.kev_decision.route} />
+                    <span className="font-medium text-ink">
+                      {LANES[inspector.kev_decision.route].isCloud
+                        ? `${Math.round(inspector.token_reduction_pct)}% fewer cloud tokens`
+                        : "0 tokens to the cloud"}
                     </span>
-                    <span>•</span>
-                    <span className="text-emerald-400 font-medium">
-                      {inspector.token_reduction_pct.toFixed(0)}% tokens saved
-                    </span>
-                    <span>•</span>
-                    <span className="font-mono text-zinc-400">
-                      {inspector.latency_breakdown_ms.total}ms
+                    <span className="text-ink-faint">·</span>
+                    <span className="text-[12px] text-ink-faint">
+                      {formatMs(inspector.latency_breakdown_ms.total)}
                     </span>
                   </div>
                 )}
               </div>
-
-              {isUser && (
-                <div className="h-7 w-7 rounded-lg bg-zinc-800 border border-zinc-700 flex items-center justify-center shrink-0 mt-0.5">
-                  <User className="w-3.5 h-3.5 text-zinc-300" />
-                </div>
-              )}
             </div>
           );
         })}
 
-        {loading && (
-          <div className="flex items-center gap-2.5">
-            <div className="h-7 w-7 rounded-lg bg-zinc-900 border border-zinc-800 flex items-center justify-center shrink-0">
-              <Loader2 className="w-3.5 h-3.5 animate-spin text-emerald-400" />
-            </div>
-            <div className="rounded-xl bg-zinc-900 border border-zinc-800 px-3.5 py-2 text-xs text-zinc-400">
-              Running 5-Step Sandwich Air-Gap (Selective MCP → Route → Scrub → Synthesize)...
-            </div>
-          </div>
-        )}
+        {loading && <MakingSandwich />}
         <div ref={bottomRef} />
       </div>
 
-      {/* Quick Demo Chips + Input Bar */}
-      <div className="shrink-0 border-t border-zinc-800 bg-zinc-950 px-3.5 py-2.5 space-y-2">
-        {/* 3 One-Click Stage Demo Chips */}
-        <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5">
-          <span className="inline-flex items-center gap-1 text-[10px] font-medium text-zinc-500 uppercase tracking-wider shrink-0 mr-0.5">
-            <Zap className="w-3 h-3 text-emerald-400" />
-            Demo:
-          </span>
+      {/* Demo prompts + composer */}
+      <div className="shrink-0 px-5 pb-5 pt-2 space-y-3">
+        <div className="flex items-center gap-2 overflow-x-auto pb-1">
+          <span className="shrink-0 mr-1 text-[12.5px] font-semibold text-ink">Try</span>
           {DEMO_PROMPTS.map((chip) => (
             <button
               key={chip.id}
               type="button"
               disabled={loading}
               onClick={() => onSendPrompt(chip.prompt)}
-              className={`shrink-0 rounded-full border px-2.5 py-1 text-[11px] font-medium transition-colors disabled:opacity-50 ${
-                chip.lane === "CLOUD_HEAVY"
-                  ? "border-violet-500/30 bg-violet-500/10 text-violet-300 hover:bg-violet-500/20"
-                  : "border-emerald-500/30 bg-emerald-500/10 text-emerald-300 hover:bg-emerald-500/20"
-              }`}
               title={chip.prompt}
+              className="pill shrink-0 transition-colors hover:bg-mist disabled:opacity-50"
             >
-              {chip.label}
+              <span className={`h-2 w-2 rounded-full ${LANES[chip.lane].dot}`} />
+              <span>{DEMO_LABELS[chip.id] ?? chip.label}</span>
             </button>
           ))}
         </div>
 
-        {/* Input Row */}
-        <div className="flex items-end gap-2">
-          <textarea
-            rows={1}
-            value={input}
-            onChange={(e) => setInput(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === "Enter" && !e.shiftKey) {
-                e.preventDefault();
-                handleSubmit();
-              }
-            }}
-            placeholder="Ask privately about your local docs, or test heavy reasoning..."
-            className="flex-1 resize-none rounded-lg border border-zinc-800 bg-zinc-900 px-3 py-2 text-xs text-zinc-100 placeholder:text-zinc-500 focus:outline-none focus:border-emerald-500/50 max-h-24"
-          />
+        <div className="flex items-end gap-2.5">
+          <div className="flex-1 rounded-[16px] border border-line bg-paper px-4 py-3 transition-shadow focus-within:border-forest/40 focus-within:ring-4 focus-within:ring-lime/50">
+            <textarea
+              rows={1}
+              value={input}
+              onChange={(e) => setInput(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter" && !e.shiftKey) {
+                  e.preventDefault();
+                  handleSubmit();
+                }
+              }}
+              placeholder="Send a message… easy tasks never leave this laptop"
+              aria-label="Message"
+              className="block w-full resize-none bg-transparent text-[14px] leading-6 text-ink placeholder:text-ink-faint focus:outline-none max-h-28"
+            />
+          </div>
 
           <button
             type="button"
             onClick={toggleVoiceInput}
-            title="Push-to-Talk Voice Input (Browser SpeechRecognition)"
-            className={`h-9 w-9 shrink-0 rounded-lg border flex items-center justify-center transition-colors ${
-              listening
-                ? "border-rose-500/50 bg-rose-500/20 text-rose-300 animate-pulse"
-                : "border-zinc-800 bg-zinc-900 text-zinc-400 hover:text-zinc-200 hover:border-zinc-700"
+            title="Dictate (browser speech recognition)"
+            aria-label={listening ? "Stop dictation" : "Dictate"}
+            className={`h-12 w-12 shrink-0 rounded-[16px] flex items-center justify-center transition-colors ${
+              listening ? "bg-forest text-lime animate-pulse" : "border border-line bg-paper text-ink hover:bg-mist"
             }`}
           >
-            {listening ? <MicOff className="w-4 h-4" /> : <Mic className="w-4 h-4" />}
+            {listening ? <MicOff className="w-[18px] h-[18px]" /> : <Mic className="w-[18px] h-[18px]" />}
           </button>
 
           <button
             type="button"
             disabled={loading || !input.trim()}
             onClick={handleSubmit}
-            className="h-9 px-3.5 shrink-0 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-zinc-950 font-semibold text-xs inline-flex items-center gap-1.5 transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
+            className="h-12 shrink-0 rounded-[16px] bg-lime px-5 text-[14px] font-semibold text-forest-deep inline-flex items-center gap-2 transition-all hover:bg-lime-deep active:scale-[0.97] disabled:opacity-40 disabled:cursor-not-allowed"
           >
-            <Send className="w-3.5 h-3.5" />
             <span>Send</span>
+            <ArrowUp className="w-4 h-4" />
           </button>
         </div>
       </div>

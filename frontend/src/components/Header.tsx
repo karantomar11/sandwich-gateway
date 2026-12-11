@@ -1,12 +1,17 @@
-import { Cpu, Globe, Radio, ShieldCheck, Sparkles } from "lucide-react";
+import { Cloud, Gauge, Radio } from "lucide-react";
 import type { HealthStatus } from "../types";
 import { API_BASE_URL } from "../api";
+import { LogoTile } from "../lib/brand";
+import { formatTokens } from "../lib/usage";
 
 interface HeaderProps {
   health: HealthStatus | null;
   backendOnline: boolean;
   mockMode: boolean;
   onToggleMockMode: () => void;
+  tokensSaved: number;
+  requestsTracked: number;
+  onOpenUsage: () => void;
 }
 
 export function Header({
@@ -14,96 +19,94 @@ export function Header({
   backendOnline,
   mockMode,
   onToggleMockMode,
+  tokensSaved,
+  requestsTracked,
+  onOpenUsage,
 }: HeaderProps) {
-  const isBridge =
-    health?.cloud_transport === "bridge" ||
-    (mockMode && !backendOnline);
-
+  const isBridge = health?.cloud_transport === "bridge" || (mockMode && !backendOnline);
   const hostLabel = API_BASE_URL.replace(/^https?:\/\//, "");
 
   return (
-    <header className="h-[52px] shrink-0 border-b border-zinc-800 bg-zinc-950 px-4 flex items-center justify-between gap-3">
-      {/* Left: Brand & Subtitle */}
-      <div className="flex items-center gap-2.5 min-w-0">
-        <div className="h-8 w-8 rounded-lg bg-emerald-500/10 border border-emerald-500/30 flex items-center justify-center shrink-0">
-          <ShieldCheck className="w-4 h-4 text-emerald-400" />
-        </div>
+    <header className="relative z-10 shrink-0 px-6 pt-5 pb-4 flex items-center justify-between gap-4 animate-rise">
+      {/* Brand */}
+      <div className="flex items-center gap-3 min-w-0">
+        <LogoTile size={44} />
         <div className="min-w-0">
-          <div className="flex items-center gap-2">
-            <h1 className="text-sm font-semibold tracking-tight text-zinc-100 truncate">
-              VPN of Intelligence
-            </h1>
-            <span className="hidden sm:inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[10px] font-medium bg-zinc-900 text-zinc-400 border border-zinc-800">
-              <Cpu className="w-2.5 h-2.5 text-emerald-400" />
-              v0.2
-            </span>
-          </div>
-          <p className="text-[11px] text-zinc-400 truncate">
-            Local-First AI Workspace • Selective MCP • AMD Linux
+          <h1 className="font-display text-[20px] font-semibold leading-none tracking-[-0.02em] text-ink">
+            Sandwich Gateway
+          </h1>
+          <p className="mt-1.5 text-[12.5px] text-ink-soft truncate">
+            Easy tasks stay on your laptop. The cloud only gets what matters.
           </p>
         </div>
       </div>
 
-      {/* Right: Health Dot, Cloud Pipe Badge, Mock Mode Toggle */}
+      {/* Usage, status, transport, demo switch */}
       <div className="flex items-center gap-2 shrink-0">
-        {/* Live Backend Health */}
-        <div
-          className="flex items-center gap-1.5 rounded-md border border-zinc-800 bg-zinc-900 px-2.5 py-1 text-[11px]"
-          title={`Backend gateway: ${API_BASE_URL}`}
-        >
-          <span
-            className={`h-2 w-2 rounded-full ${
-              backendOnline
-                ? "bg-emerald-400 shadow-[0_0_8px_rgba(52,211,153,0.75)]"
-                : "bg-amber-400"
-            }`}
-          />
-          <span className="font-mono text-zinc-300 hidden md:inline">
-            {hostLabel}
-          </span>
-          <span
-            className={
-              backendOnline ? "text-emerald-400 font-medium" : "text-amber-400 font-medium"
-            }
-          >
-            {backendOnline ? "Live" : "Offline"}
-          </span>
-        </div>
-
-        {/* Cloud Pipe Badge */}
-        <div
-          className={`flex items-center gap-1.5 rounded-md border px-2.5 py-1 text-[11px] font-medium ${
-            isBridge
-              ? "border-violet-500/30 bg-violet-500/10 text-violet-300"
-              : "border-sky-500/30 bg-sky-500/10 text-sky-300"
-          }`}
-        >
-          {isBridge ? (
-            <>
-              <Radio className="w-3 h-3" />
-              <span>Zero-API Browser Bridge</span>
-            </>
-          ) : (
-            <>
-              <Globe className="w-3 h-3" />
-              <span>Cloud Pipe: API</span>
-            </>
-          )}
-        </div>
-
-        {/* Mock Mode Toggle */}
         <button
           type="button"
-          onClick={onToggleMockMode}
-          className={`flex items-center gap-1.5 rounded-md border px-2.5 py-1 text-[11px] font-medium transition-colors ${
-            mockMode
-              ? "border-emerald-500/40 bg-emerald-500/15 text-emerald-300 hover:bg-emerald-500/20"
-              : "border-zinc-800 bg-zinc-900 text-zinc-400 hover:text-zinc-200 hover:border-zinc-700"
+          onClick={onOpenUsage}
+          className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1.5 text-[12.5px] font-medium transition-colors ${
+            requestsTracked > 0
+              ? "bg-lime text-forest-deep hover:bg-lime-deep"
+              : "border border-line bg-paper text-ink hover:bg-mist"
           }`}
-          title="Toggle built-in 3-scenario demo mode"
+          title="Open token and GPU usage"
         >
-          <Sparkles className="w-3 h-3" />
-          <span>Mock Mode: {mockMode ? "ON" : "OFF"}</span>
+          <Gauge className="w-3.5 h-3.5" />
+          {requestsTracked > 0 ? (
+            <span>
+              <span className="font-semibold">{formatTokens(tokensSaved)}</span> cloud tokens saved
+            </span>
+          ) : (
+            <span>Usage</span>
+          )}
+        </button>
+
+        <div className="pill" title={`Gateway backend: ${API_BASE_URL}`}>
+          <span className="relative flex h-2 w-2">
+            {backendOnline && (
+              <span className="absolute inline-flex h-full w-full rounded-full bg-forest opacity-50 animate-ping" />
+            )}
+            <span
+              className={`relative inline-flex h-2 w-2 rounded-full ${
+                backendOnline ? "bg-forest" : "border border-ink-faint"
+              }`}
+            />
+          </span>
+          <span>{backendOnline ? "Gateway live" : "Gateway offline"}</span>
+          <span className="hidden lg:inline font-mono text-[10.5px] text-ink-faint">{hostLabel}</span>
+        </div>
+
+        <div className="pill hidden md:inline-flex">
+          {isBridge ? (
+            <Radio className="w-3.5 h-3.5 text-ink-soft" />
+          ) : (
+            <Cloud className="w-3.5 h-3.5 text-ink-soft" />
+          )}
+          <span>{isBridge ? "Cloud via browser tab" : "Cloud via API"}</span>
+        </div>
+
+        <button
+          type="button"
+          role="switch"
+          aria-checked={mockMode}
+          onClick={onToggleMockMode}
+          title="Use built-in demo answers instead of the backend"
+          className="inline-flex items-center gap-2.5 rounded-full bg-coal pl-3.5 pr-1.5 py-1.5 text-[12.5px] font-medium text-white transition-transform active:scale-[0.97]"
+        >
+          <span>Demo data</span>
+          <span
+            className={`relative h-5 w-9 rounded-full transition-colors ${
+              mockMode ? "bg-lime" : "bg-coal-line"
+            }`}
+          >
+            <span
+              className={`absolute top-0.5 h-4 w-4 rounded-full transition-all duration-300 ${
+                mockMode ? "left-[18px] bg-forest" : "left-0.5 bg-white"
+              }`}
+            />
+          </span>
         </button>
       </div>
     </header>
