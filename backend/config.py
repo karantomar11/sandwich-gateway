@@ -37,8 +37,10 @@ class Settings(BaseSettings):
     EMBED_API_KEY: str = "local"
     EMBED_TIMEOUT_SECONDS: float = 10.0
 
-    # Local Instant Router (`kev`)
-    KEV_URL: str = "http://127.0.0.1:8082/route"
+    # Local decision model (Kev server, POST /v1/systemone)
+    KEV_URL: str = "http://127.0.0.1:8009/v1/systemone"
+    KEV_MODEL: str = "kev-latest"
+    KEV_STRATEGY: Literal["choice", "rubric"] = "rubric"
     KEV_TIMEOUT_SECONDS: float = 5.0
 
     # Cloud Transport: "api" (OpenAI/Gemini API) or "bridge" (Zero-API Chrome Extension queue)

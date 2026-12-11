@@ -1,4 +1,4 @@
-"""Instant complexity & privacy routing (`kev`) with automatic fallback to LOCAL_LLM_URL."""
+"""Instant complexity & privacy routing (Kev) with automatic fallback to LOCAL_LLM_URL."""
 
 from __future__ import annotations
 
@@ -10,6 +10,7 @@ import httpx
 
 from config import settings
 from engines.local_client import local_client, parse_llm_json
+from router.systemone import build_request, load_questions, read_answers
 from schemas import KevDecision, RouteLane
 
 logger = logging.getLogger(__name__)
@@ -153,26 +154,30 @@ def _heuristic_route(raw_prompt: str, local_context: str) -> KevDecision:
     )
 
 
+async def _ask_kev(raw_prompt: str, local_context: str) -> KevDecision:
+    """Ask a Kev server which lane to use. Raises on any request or reply problem."""
+    strategy = settings.KEV_STRATEGY
+    body = build_request(raw_prompt, local_context, load_questions(strategy), settings.KEV_MODEL)
+    async with httpx.AsyncClient(timeout=settings.KEV_TIMEOUT_SECONDS) as client:
+        resp = await client.post(settings.KEV_URL, json=body)
+        resp.raise_for_status()
+        answer = read_answers(resp.json(), strategy)
+
+    # Kev answers typed questions only, so PII is flagged by the regexes (they miss names).
+    entities = _heuristic_route(raw_prompt, local_context).pii_entities
+    return KevDecision(has_pii=bool(entities), pii_entities=entities, **answer)
+
+
 async def evaluate_route(raw_prompt: str, local_context: str = "") -> KevDecision:
-    """Call local `kev` decision endpoint, falling back to LOCAL_LLM_URL JSON mode."""
-    # 1. Primary: dedicated local `kev` routing endpoint
+    """Ask the local Kev server, falling back to LOCAL_LLM_URL JSON mode, then to keyword rules."""
+    # 1. Primary: local Kev decision server
     try:
-        async with httpx.AsyncClient(timeout=settings.KEV_TIMEOUT_SECONDS) as client:
-            resp = await client.post(
-                settings.KEV_URL,
-                json={
-                    "prompt": raw_prompt,
-                    "context": local_context[:2000],
-                },
-            )
-            resp.raise_for_status()
-            payload = resp.json()
-            if isinstance(payload, dict) and "route" in payload:
-                return _normalize_decision(payload)
+        return await _ask_kev(raw_prompt, local_context)
     except Exception as exc:
-        logger.debug(
-            "Local kev endpoint (%s) unavailable (%s); falling back to LOCAL_LLM_URL JSON mode.",
+        logger.warning(
+            "Kev (%s) failed (%s: %s); falling back to LOCAL_LLM_URL JSON mode.",
             settings.KEV_URL,
+            type(exc).__name__,
             exc,
         )
 
