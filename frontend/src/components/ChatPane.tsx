@@ -1,7 +1,19 @@
-import { useEffect, useRef, useState } from "react";
-import { ArrowUp, Cloud, Laptop, Mic, MicOff, ShieldCheck } from "lucide-react";
+import { useCallback, useEffect, useRef, useState } from "react";
+import {
+  ArrowUp,
+  Cloud,
+  Laptop,
+  Loader2,
+  Mic,
+  MicOff,
+  ShieldCheck,
+  Square,
+  Volume2,
+  VolumeX,
+} from "lucide-react";
 import type { ChatThreadItem, UploadedDoc } from "../types";
 import { DEMO_PROMPTS } from "../mockData";
+import { synthesizeLocalSpeech, transcribeAudioBlob } from "../api";
 import { LaneChip, LANES, LogoTile, formatMs } from "../lib/brand";
 import { Markdown } from "../lib/markdown";
 import { VaultBar } from "./VaultBar";
@@ -17,16 +29,21 @@ interface ChatPaneProps {
   onUploadFiles: (files: FileList) => void;
 }
 
+interface SpeechRecognitionResultLike {
+  isFinal?: boolean;
+  0?: { transcript: string };
+}
+
 interface SpeechRecognitionEventLike {
   results: {
-    [index: number]: {
-      [index: number]: { transcript: string };
-    };
+    length: number;
+    [index: number]: SpeechRecognitionResultLike;
   };
 }
 
 interface SpeechRecognitionLike {
   lang: string;
+  continuous: boolean;
   interimResults: boolean;
   maxAlternatives: number;
   start: () => void;
@@ -36,7 +53,6 @@ interface SpeechRecognitionLike {
   onend: (() => void) | null;
 }
 
-// Friendlier names for the built-in demo prompts (ids come from mockData.ts)
 const DEMO_LABELS: Record<string, string> = {
   email: "Draft a follow-up email",
   summary: "Summarize the risks in my PDF",
@@ -67,7 +83,6 @@ const PROMISES = [
 function EmptyHero() {
   return (
     <div className="relative flex-1 min-h-[360px] rounded-[24px] bg-lime p-8 flex flex-col justify-end overflow-hidden animate-rise">
-      {/* Floating frosted tiles, like a phone widget */}
       <div className="glass absolute right-6 top-6 grid grid-cols-3 gap-2 p-2">
         {PROMISES.map(({ icon: Icon, label, value }) => (
           <div key={label} className="w-[104px] rounded-[14px] bg-lime/90 px-3 py-3 text-center">
@@ -96,6 +111,16 @@ function EmptyHero() {
   );
 }
 
+function stripMarkdownForBrowserSpeech(text: string): string {
+  return text
+    .replace(/```[\s\S]*?```/g, " code block. ")
+    .replace(/`([^`]+)`/g, "$1")
+    .replace(/\[([^\]]+)\]\([^)]+\)/g, "$1")
+    .replace(/[*#_~]+/g, "")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
 export function ChatPane({
   messages,
   docs,
@@ -107,54 +132,262 @@ export function ChatPane({
   onUploadFiles,
 }: ChatPaneProps) {
   const [input, setInput] = useState("");
-  const [listening, setListening] = useState(false);
+  const [recording, setRecording] = useState(false);
+  const [transcribing, setTranscribing] = useState(false);
+  const [recordSeconds, setRecordSeconds] = useState(0);
+  const [voiceNote, setVoiceNote] = useState<string | null>(null);
+  const [autoSpeak, setAutoSpeak] = useState(false);
+  const [speakingMessageId, setSpeakingMessageId] = useState<string | null>(null);
+
+  const mediaRecorderRef = useRef<MediaRecorder | null>(null);
+  const mediaStreamRef = useRef<MediaStream | null>(null);
+  const audioChunksRef = useRef<Blob[]>([]);
   const recognitionRef = useRef<SpeechRecognitionLike | null>(null);
+  const baseInputRef = useRef<string>("");
+  const whisperAvailableRef = useRef<boolean>(true);
+  const audioPlayerRef = useRef<HTMLAudioElement | null>(null);
+  const lastAutoSpokenIdRef = useRef<string | null>(null);
   const bottomRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: "smooth" });
   }, [messages, loading]);
 
+  // Live recording seconds counter
+  useEffect(() => {
+    if (!recording) {
+      setRecordSeconds(0);
+      return;
+    }
+    const id = window.setInterval(() => setRecordSeconds((s) => s + 1), 1000);
+    return () => window.clearInterval(id);
+  }, [recording]);
+
+  // Clean up audio & mic streams on unmount
+  useEffect(() => {
+    return () => {
+      if (audioPlayerRef.current) {
+        audioPlayerRef.current.pause();
+      }
+      if (typeof window !== "undefined" && "speechSynthesis" in window) {
+        window.speechSynthesis.cancel();
+      }
+      mediaStreamRef.current?.getTracks().forEach((t) => t.stop());
+    };
+  }, []);
+
+  const stopSpeaking = useCallback(() => {
+    if (audioPlayerRef.current) {
+      audioPlayerRef.current.pause();
+      audioPlayerRef.current = null;
+    }
+    if (typeof window !== "undefined" && "speechSynthesis" in window) {
+      window.speechSynthesis.cancel();
+    }
+    setSpeakingMessageId(null);
+  }, []);
+
+  const speakMessage = useCallback(
+    async (msgId: string, text: string) => {
+      if (speakingMessageId === msgId) {
+        stopSpeaking();
+        return;
+      }
+      stopSpeaking();
+      setSpeakingMessageId(msgId);
+
+      // 1. Try 100% local backend TTS (/v1/audio/speech -> Kokoro / Piper / macOS say / espeak-ng)
+      try {
+        const audioBlob = await synthesizeLocalSpeech(text);
+        const url = URL.createObjectURL(audioBlob);
+        const audio = new Audio(url);
+        audioPlayerRef.current = audio;
+        audio.onended = () => {
+          URL.revokeObjectURL(url);
+          setSpeakingMessageId(null);
+          audioPlayerRef.current = null;
+        };
+        audio.onerror = () => {
+          URL.revokeObjectURL(url);
+          setSpeakingMessageId(null);
+          audioPlayerRef.current = null;
+        };
+        await audio.play();
+        return;
+      } catch {
+        // Fall back to local browser speechSynthesis
+      }
+
+      if (typeof window !== "undefined" && "speechSynthesis" in window) {
+        const clean = stripMarkdownForBrowserSpeech(text);
+        if (!clean) {
+          setSpeakingMessageId(null);
+          return;
+        }
+        const utter = new SpeechSynthesisUtterance(clean);
+        utter.rate = 1.02;
+        utter.onend = () => setSpeakingMessageId(null);
+        utter.onerror = () => setSpeakingMessageId(null);
+        window.speechSynthesis.speak(utter);
+      } else {
+        setSpeakingMessageId(null);
+      }
+    },
+    [speakingMessageId, stopSpeaking]
+  );
+
+  // Auto-read latest assistant reply when Auto-speak is ON
+  useEffect(() => {
+    if (!autoSpeak || loading || messages.length === 0) return;
+    const latest = messages[messages.length - 1];
+    if (latest.role === "assistant" && latest.id !== lastAutoSpokenIdRef.current) {
+      lastAutoSpokenIdRef.current = latest.id;
+      void speakMessage(latest.id, latest.content);
+    }
+  }, [autoSpeak, loading, messages, speakMessage]);
+
   const handleSubmit = () => {
     const trimmed = input.trim();
     if (!trimmed || loading) return;
     setInput("");
+    setVoiceNote(null);
     onSendPrompt(trimmed);
   };
 
-  const toggleVoiceInput = () => {
-    if (listening && recognitionRef.current) {
-      recognitionRef.current.stop();
-      setListening(false);
-      return;
-    }
-
+  // Fixed browser SpeechRecognition fallback (ZERO repeated/duplicated phrases)
+  const startBrowserSpeechFallback = () => {
     const win = window as unknown as {
       SpeechRecognition?: new () => SpeechRecognitionLike;
       webkitSpeechRecognition?: new () => SpeechRecognitionLike;
     };
     const SpeechRec = win.SpeechRecognition || win.webkitSpeechRecognition;
     if (!SpeechRec) {
+      setVoiceNote("Voice input unavailable in this browser.");
       return;
     }
 
+    baseInputRef.current = input.trim();
     const recognition = new SpeechRec();
     recognition.lang = "en-US";
-    recognition.interimResults = false;
+    recognition.continuous = true;
+    recognition.interimResults = true;
     recognition.maxAlternatives = 1;
+
     recognition.onresult = (event) => {
-      const transcript = event.results?.[0]?.[0]?.transcript;
-      if (transcript) {
-        setInput((prev) => (prev ? `${prev} ${transcript}` : transcript));
+      const parts: string[] = [];
+      for (let i = 0; i < event.results.length; i++) {
+        const piece = event.results[i]?.[0]?.transcript?.trim();
+        if (piece) parts.push(piece);
       }
+      const spoken = parts.join(" ").trim();
+      const prefix = baseInputRef.current;
+      // Always replace from baseInputRef instead of appending — prevents duplicate cascades!
+      setInput(prefix ? `${prefix} ${spoken}` : spoken);
     };
-    recognition.onerror = () => setListening(false);
-    recognition.onend = () => setListening(false);
+    recognition.onerror = () => {
+      setRecording(false);
+    };
+    recognition.onend = () => {
+      setRecording(false);
+      recognitionRef.current = null;
+    };
 
     recognitionRef.current = recognition;
-    setListening(true);
+    setVoiceNote("Browser voice (install faster-whisper on backend for Whisper STT)");
+    setRecording(true);
     recognition.start();
   };
+
+  const toggleVoiceInput = async () => {
+    // Stop active browser fallback recognition
+    if (recording && recognitionRef.current) {
+      recognitionRef.current.stop();
+      setRecording(false);
+      return;
+    }
+
+    // Stop active MediaRecorder -> send blob to local Whisper (/v1/audio/transcriptions)
+    if (recording && mediaRecorderRef.current) {
+      mediaRecorderRef.current.stop();
+      setRecording(false);
+      return;
+    }
+
+    // Prefer MediaRecorder + Local OpenAI Whisper STT
+    if (
+      whisperAvailableRef.current &&
+      typeof navigator !== "undefined" &&
+      navigator.mediaDevices?.getUserMedia &&
+      typeof MediaRecorder !== "undefined"
+    ) {
+      try {
+        const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+        mediaStreamRef.current = stream;
+        const mimeType = MediaRecorder.isTypeSupported("audio/webm;codecs=opus")
+          ? "audio/webm;codecs=opus"
+          : MediaRecorder.isTypeSupported("audio/webm")
+          ? "audio/webm"
+          : "";
+        const recorder = mimeType
+          ? new MediaRecorder(stream, { mimeType })
+          : new MediaRecorder(stream);
+
+        audioChunksRef.current = [];
+        recorder.ondataavailable = (ev) => {
+          if (ev.data.size > 0) audioChunksRef.current.push(ev.data);
+        };
+
+        recorder.onstop = async () => {
+          stream.getTracks().forEach((t) => t.stop());
+          mediaStreamRef.current = null;
+          mediaRecorderRef.current = null;
+
+          const blob = new Blob(audioChunksRef.current, {
+            type: recorder.mimeType || "audio/webm",
+          });
+          if (blob.size < 200) return;
+
+          setTranscribing(true);
+          setVoiceNote("Transcribing locally with Whisper…");
+          try {
+            const result = await transcribeAudioBlob(blob);
+            if (result.text) {
+              setInput((prev) => (prev.trim() ? `${prev.trim()} ${result.text}` : result.text));
+              setVoiceNote(`Transcribed locally (${result.engine}, ${result.latency_ms}ms)`);
+            } else {
+              setVoiceNote("No speech detected — try speaking closer to the mic.");
+            }
+          } catch (err) {
+            const status = (err as Error & { status?: number }).status;
+            if (status === 503) {
+              whisperAvailableRef.current = false;
+              setVoiceNote(
+                "Local Whisper not installed yet (run `pip install faster-whisper`). Click mic again to use fixed browser voice."
+              );
+            } else {
+              setVoiceNote("Whisper server unreachable — click mic again for browser voice.");
+              whisperAvailableRef.current = false;
+            }
+          } finally {
+            setTranscribing(false);
+          }
+        };
+
+        mediaRecorderRef.current = recorder;
+        setVoiceNote("Recording for local Whisper… click mic to stop");
+        setRecording(true);
+        recorder.start();
+        return;
+      } catch {
+        // Mic denied or unavailable; fall through to browser recognition
+      }
+    }
+
+    startBrowserSpeechFallback();
+  };
+
+  const formatTimer = (sec: number) =>
+    `${Math.floor(sec / 60)}:${String(sec % 60).padStart(2, "0")}`;
 
   return (
     <section
@@ -170,6 +403,7 @@ export function ChatPane({
         {messages.map((msg) => {
           const isUser = msg.role === "user";
           const isSelected = !isUser && msg.id === selectedMessageId;
+          const isSpeaking = speakingMessageId === msg.id;
           const inspector = msg.inspector;
 
           if (isUser) {
@@ -209,20 +443,51 @@ export function ChatPane({
                   <Markdown text={msg.content} />
                 </div>
 
-                {inspector && (
-                  <div className="mt-3 flex items-center flex-wrap gap-2 text-[12.5px] text-ink-soft">
-                    <LaneChip route={inspector.kev_decision.route} />
-                    <span className="font-medium text-ink">
-                      {LANES[inspector.kev_decision.route].isCloud
-                        ? `${Math.round(inspector.token_reduction_pct)}% fewer cloud tokens`
-                        : "0 tokens to the cloud"}
-                    </span>
-                    <span className="text-ink-faint">·</span>
-                    <span className="text-[12px] text-ink-faint">
-                      {formatMs(inspector.latency_breakdown_ms.total)}
-                    </span>
+                <div className="mt-3 flex items-center justify-between flex-wrap gap-2 text-[12.5px] text-ink-soft">
+                  <div className="flex items-center flex-wrap gap-2">
+                    {inspector && (
+                      <>
+                        <LaneChip route={inspector.kev_decision.route} />
+                        <span className="font-medium text-ink">
+                          {LANES[inspector.kev_decision.route].isCloud
+                            ? `${Math.round(inspector.token_reduction_pct)}% fewer cloud tokens`
+                            : "0 tokens to the cloud"}
+                        </span>
+                        <span className="text-ink-faint">·</span>
+                        <span className="text-[12px] text-ink-faint">
+                          {formatMs(inspector.latency_breakdown_ms.total)}
+                        </span>
+                      </>
+                    )}
                   </div>
-                )}
+
+                  {/* Local TTS Play/Stop Button */}
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      void speakMessage(msg.id, msg.content);
+                    }}
+                    title={isSpeaking ? "Stop audio" : "Read aloud locally"}
+                    className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-[11.5px] font-medium transition-colors ${
+                      isSpeaking
+                        ? "border-forest/40 bg-forest text-lime"
+                        : "border-line bg-paper text-ink-soft hover:text-ink hover:bg-mist"
+                    }`}
+                  >
+                    {isSpeaking ? (
+                      <>
+                        <Square className="h-3 w-3 fill-current" />
+                        <span>Stop</span>
+                      </>
+                    ) : (
+                      <>
+                        <Volume2 className="h-3.5 w-3.5" />
+                        <span>Listen</span>
+                      </>
+                    )}
+                  </button>
+                </div>
               </div>
             </div>
           );
@@ -232,24 +497,56 @@ export function ChatPane({
         <div ref={bottomRef} />
       </div>
 
-      {/* Demo prompts + composer */}
+      {/* Demo prompts + Auto-speak + composer */}
       <div className="shrink-0 px-5 pb-5 pt-2 space-y-3">
-        <div className="flex items-center gap-2 overflow-x-auto pb-1">
-          <span className="shrink-0 mr-1 text-[12.5px] font-semibold text-ink">Try</span>
-          {DEMO_PROMPTS.map((chip) => (
-            <button
-              key={chip.id}
-              type="button"
-              disabled={loading}
-              onClick={() => onSendPrompt(chip.prompt)}
-              title={chip.prompt}
-              className="pill shrink-0 transition-colors hover:bg-mist disabled:opacity-50"
-            >
-              <span className={`h-2 w-2 rounded-full ${LANES[chip.lane].dot}`} />
-              <span>{DEMO_LABELS[chip.id] ?? chip.label}</span>
-            </button>
-          ))}
+        <div className="flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2 overflow-x-auto pb-1 min-w-0">
+            <span className="shrink-0 mr-1 text-[12.5px] font-semibold text-ink">Try</span>
+            {DEMO_PROMPTS.map((chip) => (
+              <button
+                key={chip.id}
+                type="button"
+                disabled={loading}
+                onClick={() => onSendPrompt(chip.prompt)}
+                title={chip.prompt}
+                className="pill shrink-0 transition-colors hover:bg-mist disabled:opacity-50"
+              >
+                <span className={`h-2 w-2 rounded-full ${LANES[chip.lane].dot}`} />
+                <span>{DEMO_LABELS[chip.id] ?? chip.label}</span>
+              </button>
+            ))}
+          </div>
+
+          <button
+            type="button"
+            onClick={() => {
+              if (autoSpeak) stopSpeaking();
+              setAutoSpeak((v) => !v);
+            }}
+            title="Automatically speak new replies using local audio"
+            className={`pill shrink-0 transition-colors ${
+              autoSpeak ? "bg-forest text-lime border-forest" : "hover:bg-mist"
+            }`}
+          >
+            {autoSpeak ? (
+              <Volume2 className="h-3.5 w-3.5" />
+            ) : (
+              <VolumeX className="h-3.5 w-3.5 text-ink-soft" />
+            )}
+            <span>{autoSpeak ? "Voice Reply ON" : "Voice Reply"}</span>
+          </button>
         </div>
+
+        {voiceNote && (
+          <div className="flex items-center justify-between text-[11.5px] text-ink-soft px-1">
+            <span>{voiceNote}</span>
+            {recording && (
+              <span className="font-mono font-semibold text-forest">
+                ● {formatTimer(recordSeconds)}
+              </span>
+            )}
+          </div>
+        )}
 
         <div className="flex items-end gap-2.5">
           <div className="flex-1 rounded-[16px] border border-line bg-paper px-4 py-3 transition-shadow focus-within:border-forest/40 focus-within:ring-4 focus-within:ring-lime/50">
@@ -263,7 +560,7 @@ export function ChatPane({
                   handleSubmit();
                 }
               }}
-              placeholder="Send a message… easy tasks never leave this laptop"
+              placeholder="Send a message or click the mic for local Whisper voice…"
               aria-label="Message"
               className="block w-full resize-none bg-transparent text-[14px] leading-6 text-ink placeholder:text-ink-faint focus:outline-none max-h-28"
             />
@@ -271,24 +568,33 @@ export function ChatPane({
 
           <button
             type="button"
-            onClick={toggleVoiceInput}
-            title="Dictate (browser speech recognition)"
-            aria-label={listening ? "Stop dictation" : "Dictate"}
-            className={`h-12 w-12 shrink-0 rounded-[16px] flex items-center justify-center transition-colors ${
-              listening ? "bg-forest text-lime animate-pulse" : "border border-line bg-paper text-ink hover:bg-mist"
+            disabled={transcribing}
+            onClick={() => void toggleVoiceInput()}
+            title={recording ? "Stop recording & transcribe" : "Speak (Local Whisper STT)"}
+            aria-label={recording ? "Stop recording" : "Speak"}
+            className={`h-12 w-12 shrink-0 rounded-[16px] flex items-center justify-center transition-colors disabled:opacity-60 ${
+              recording
+                ? "bg-forest text-lime animate-pulse"
+                : "border border-line bg-paper text-ink hover:bg-mist"
             }`}
           >
-            {listening ? <MicOff className="w-[18px] h-[18px]" /> : <Mic className="w-[18px] h-[18px]" />}
+            {transcribing ? (
+              <Loader2 className="h-4 w-4 animate-spin" />
+            ) : recording ? (
+              <MicOff className="h-4 w-4" />
+            ) : (
+              <Mic className="h-4 w-4" />
+            )}
           </button>
 
           <button
             type="button"
             disabled={loading || !input.trim()}
             onClick={handleSubmit}
-            className="h-12 shrink-0 rounded-[16px] bg-lime px-5 text-[14px] font-semibold text-forest-deep inline-flex items-center gap-2 transition-all hover:bg-lime-deep active:scale-[0.97] disabled:opacity-40 disabled:cursor-not-allowed"
+            aria-label="Send message"
+            className="h-12 w-12 shrink-0 rounded-[16px] bg-lime text-forest-deep hover:bg-lime-hover flex items-center justify-center transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
           >
-            <span>Send</span>
-            <ArrowUp className="w-4 h-4" />
+            <ArrowUp className="h-5 w-5" strokeWidth={2.5} />
           </button>
         </div>
       </div>

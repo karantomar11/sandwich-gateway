@@ -8,10 +8,16 @@ from pathlib import Path
 
 from fastapi import FastAPI, File, HTTPException, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import Response
 
 from config import settings
 from engines.chrome_bridge import chrome_bridge
 from engines.local_client import local_client
+from engines.voice_client import (
+    VoiceEngineUnavailableError,
+    synthesize_speech_locally,
+    transcribe_audio_locally,
+)
 from mcp.doc_store import SUPPORTED_EXTENSIONS, doc_store
 from router.sandwich import execute_sandwich_pipeline
 from schemas import (
@@ -21,7 +27,9 @@ from schemas import (
     ChatCompletionRequest,
     ChatCompletionResponse,
     HealthResponse,
+    SpeechRequest,
     TelemetryResponse,
+    TranscriptionResponse,
     UploadResponse,
 )
 from telemetry import get_telemetry_snapshot, prime_telemetry
@@ -173,6 +181,65 @@ async def bridge_submit_result(payload: BridgeResultRequest) -> BridgeResultResp
             detail=f"Bridge job '{payload.job_id}' not found or already completed/expired.",
         )
     return BridgeResultResponse(status="accepted", job_id=payload.job_id)
+
+
+# ---------------------------------------------------------------------------
+# 100% Local Voice Endpoints (OpenAI-Compatible Whisper STT + Local TTS)
+# ---------------------------------------------------------------------------
+
+
+@app.post(
+    "/v1/audio/transcriptions",
+    response_model=TranscriptionResponse,
+    tags=["local-voice"],
+)
+async def audio_transcriptions(file: UploadFile = File(...)) -> TranscriptionResponse:
+    """Transcribe recorded audio strictly on-device via local OpenAI Whisper."""
+    audio_bytes = await file.read()
+    if not audio_bytes:
+        raise HTTPException(status_code=400, detail="Uploaded audio file is empty.")
+
+    try:
+        text, engine, latency_ms = await transcribe_audio_locally(
+            audio_bytes=audio_bytes,
+            filename=file.filename or "recording.webm",
+            content_type=file.content_type or "audio/webm",
+        )
+    except VoiceEngineUnavailableError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    except Exception as exc:
+        logger.exception("Local Whisper transcription failed")
+        raise HTTPException(status_code=500, detail=f"Transcription failed: {exc}") from exc
+
+    return TranscriptionResponse(
+        text=text,
+        engine=engine,
+        latency_ms=latency_ms,
+    )
+
+
+@app.post("/v1/audio/speech", tags=["local-voice"])
+async def audio_speech(payload: SpeechRequest) -> Response:
+    """Synthesize spoken audio strictly on-device (Kokoro / Piper / macOS say / espeak-ng)."""
+    try:
+        audio_bytes, media_type, engine = await synthesize_speech_locally(
+            text=payload.input,
+            voice=payload.voice,
+            speed=payload.speed,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except VoiceEngineUnavailableError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    except Exception as exc:
+        logger.exception("Local TTS synthesis failed")
+        raise HTTPException(status_code=500, detail=f"TTS failed: {exc}") from exc
+
+    return Response(
+        content=audio_bytes,
+        media_type=media_type,
+        headers={"X-Voice-Engine": engine},
+    )
 
 
 if __name__ == "__main__":

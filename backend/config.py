@@ -70,6 +70,17 @@ class Settings(BaseSettings):
     MCP_MAX_TOOLS: int = 2
     MCP_SIMILARITY_THRESHOLD: float = 0.08
 
+    # Local Voice: Whisper STT + Local TTS (100% on-device)
+    WHISPER_URL: str = ""  # Optional OpenAI-compatible local Whisper server (e.g. http://127.0.0.1:8083/v1)
+    WHISPER_MODEL: str = "base"  # faster-whisper / openai-whisper model size (tiny, base, small)
+    WHISPER_DEVICE: str = "auto"  # auto, cpu, cuda
+    WHISPER_COMPUTE_TYPE: str = "int8"
+    TTS_URL: str = ""  # Optional local OpenAI-compatible TTS server (e.g. Kokoro-FastAPI)
+    TTS_MODEL: str = "kokoro"
+    TTS_VOICE: str = "af_heart"
+    PIPER_BIN: str = "piper"
+    PIPER_MODEL_PATH: str = ""
+
     # Telemetry
     ISOLATION_MODE: str = "cgroups_v2_pinned"
 

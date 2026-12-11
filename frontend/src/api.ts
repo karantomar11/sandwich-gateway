@@ -56,3 +56,37 @@ export async function sendChatCompletion(
   }
   return res.json();
 }
+
+export interface TranscriptionResult {
+  text: string;
+  engine: string;
+  latency_ms: number;
+}
+
+export async function transcribeAudioBlob(blob: Blob): Promise<TranscriptionResult> {
+  const ext = blob.type.includes("mp4") ? "m4a" : blob.type.includes("ogg") ? "ogg" : "webm";
+  const form = new FormData();
+  form.append("file", blob, `voice.${ext}`);
+  const res = await fetch(`${API_BASE_URL}/v1/audio/transcriptions`, {
+    method: "POST",
+    body: form,
+  });
+  if (!res.ok) {
+    const err = new Error(`Whisper STT unavailable (${res.status})`);
+    (err as Error & { status?: number }).status = res.status;
+    throw err;
+  }
+  return res.json();
+}
+
+export async function synthesizeLocalSpeech(text: string): Promise<Blob> {
+  const res = await fetch(`${API_BASE_URL}/v1/audio/speech`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ input: text, speed: 1.0 }),
+  });
+  if (!res.ok) {
+    throw new Error(`Local TTS unavailable (${res.status})`);
+  }
+  return res.blob();
+}

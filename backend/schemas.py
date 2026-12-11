@@ -197,3 +197,15 @@ class BridgeResultRequest(BaseModel):
 class BridgeResultResponse(BaseModel):
     status: str
     job_id: str
+
+
+class TranscriptionResponse(BaseModel):
+    text: str
+    engine: str
+    latency_ms: int = 0
+
+
+class SpeechRequest(BaseModel):
+    input: str = Field(..., min_length=1)
+    voice: str | None = None
+    speed: float = Field(default=1.0, ge=0.5, le=2.0)
