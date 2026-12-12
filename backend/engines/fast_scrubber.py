@@ -47,6 +47,18 @@ _PII_RULES: list[tuple[str, re.Pattern[str]]] = [
             r"\b(?:Dr\.|Mr\.|Ms\.|Mrs\.|Prof\.)\s+[A-Z][a-z]+(?:\s+[A-Z][a-z]+)?\b"
         ),
     ),
+    (
+        "PERSON",
+        re.compile(
+            r"(?:(?<=\bme\s\()|(?<=\bmy name is\s)|(?<=\bI am\s)|(?<=\bcontact:\s)|(?<=\bcontact\s))[A-Z][a-z]+(?:\s+[A-Z][a-z]+){1,2}\b"
+        ),
+    ),
+    (
+        "PERSON",
+        re.compile(
+            r"\b[A-Z][a-z]+\s+[A-Z][a-z]+(?=\s*(?:,\s*\[EMAIL_|\(\s*\[EMAIL_|\(\s*(?:CTO|CEO|CFO|VP|General Counsel)))"
+        ),
+    ),
 ]
 
 # Conversational stylometry openers & filler phrases stripped to neutralize writing fingerprint
