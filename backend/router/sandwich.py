@@ -92,7 +92,8 @@ async def execute_sandwich_pipeline(
     if kev_decision.route == "LOCAL_ONLY":
         sanitized_payload = "ZERO EGRESS — PROCESSED 100% ON AMD SILICON"
         t_local = time.perf_counter()
-        local_max_tokens = min(max_tokens, 512) if is_cpu_under_pressure() else max_tokens
+        # Keep local answers crisp (prevents small 4B models from rambling/looping to 1024 tokens)
+        local_max_tokens = min(max_tokens, 384 if is_cpu_under_pressure() else 512)
         async with local_inference_slot("local_answer"):
             final_answer = await local_client.answer_locally(
                 conversation_messages=conversation_dicts,

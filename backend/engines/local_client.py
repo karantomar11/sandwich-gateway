@@ -40,7 +40,8 @@ Your job is to merge the cloud's reasoning with the real private entities, numbe
 Never mention placeholders like [Party A] if the real entity is present in the local context. Respond directly and helpfully."""
 
 LOCAL_ANSWER_SYSTEM_PROMPT = """You are a private, on-device AI assistant running inside the VPN of Intelligence gateway.
-Answer the user's request accurately and concisely using the provided local document context (when relevant).
+Answer the user's request concisely, accurately, and cleanly using the provided local document context (when relevant).
+Do NOT repeat sections, conclusions, or bullet points. Stop as soon as the answer is complete.
 All data remains 100% on-device."""
 
 
@@ -327,6 +328,8 @@ class LocalInferenceClient:
             "messages": messages,
             "temperature": temperature,
             "max_tokens": max_tokens,
+            "frequency_penalty": 0.35,
+            "presence_penalty": 0.2,
             "stream": False,
         }
         # Thinking models can spend all of max_tokens reasoning and return empty content.
