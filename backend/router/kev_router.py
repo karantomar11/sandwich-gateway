@@ -190,11 +190,37 @@ async def _ask_kev(raw_prompt: str, local_context: str) -> KevDecision:
     )
 
 
+_HEAVY_ESCALATION_SIGNALS = (
+    "kubernetes", "failover", "split-brain", "raft", "quorum", "wal",
+    "synchronous_commit", "active-active", "distributed training", "pytorch",
+    "fsdp", "indemnity", "gdpr", "liability", "msa", "architect",
+    "architecture", "tail-latency", "fencing", "zero-downtime", "redis streams",
+)
+
+
+def _apply_heavy_guardrail(decision: KevDecision, raw_prompt: str) -> KevDecision:
+    """Prevent tiny local routers from misrouting clearly heavy multi-step prompts to LOCAL_ONLY."""
+    if decision.route != "LOCAL_ONLY":
+        return decision
+    lower = raw_prompt.lower()
+    hits = [sig for sig in _HEAVY_ESCALATION_SIGNALS if sig in lower]
+    if len(hits) >= 2 and len(raw_prompt.split()) >= 40:
+        return KevDecision(
+            route="CLOUD_HEAVY",
+            has_pii=decision.has_pii,
+            pii_entities=decision.pii_entities,
+            reason=f"{decision.reason} [Escalated to CLOUD_HEAVY: multi-domain heavy reasoning ({', '.join(hits[:3])})]",
+            confidence=max(decision.confidence, 0.85),
+        )
+    return decision
+
+
 async def evaluate_route(raw_prompt: str, local_context: str = "") -> KevDecision:
     """Ask the local Kev server, falling back to LOCAL_LLM_URL JSON mode, then to keyword rules."""
     # 1. Primary: local Kev decision server
     try:
-        return await _ask_kev(raw_prompt, local_context)
+        decision = await _ask_kev(raw_prompt, local_context)
+        return _apply_heavy_guardrail(decision, raw_prompt)
     except Exception as exc:
         logger.warning(
             "Kev (%s) failed (%s: %s); falling back to LOCAL_LLM_URL JSON mode.",
@@ -220,7 +246,7 @@ async def evaluate_route(raw_prompt: str, local_context: str = "") -> KevDecisio
         )
         parsed = parse_llm_json(raw_output)
         if parsed:
-            return _normalize_decision(parsed)
+            return _apply_heavy_guardrail(_normalize_decision(parsed), raw_prompt)
         logger.warning("LOCAL_LLM_URL returned unparseable routing JSON: %r", raw_output[:200])
     except Exception as exc:
         logger.warning(
