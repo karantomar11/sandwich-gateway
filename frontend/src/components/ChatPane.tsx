@@ -160,6 +160,7 @@ export function ChatPane({
   const [recordSeconds, setRecordSeconds] = useState(0);
   const [voiceNote, setVoiceNote] = useState<string | null>(null);
   const [autoSpeak, setAutoSpeak] = useState(false);
+  const [useLocalWhisper, setUseLocalWhisper] = useState(false);
   const [speakingMessageId, setSpeakingMessageId] = useState<string | null>(null);
   const [loadingAudioId, setLoadingAudioId] = useState<string | null>(null);
 
@@ -326,14 +327,21 @@ export function ChatPane({
     recognition.maxAlternatives = 1;
 
     recognition.onresult = (event) => {
-      const parts: string[] = [];
+      const finals: string[] = [];
+      let interim = "";
       for (let i = 0; i < event.results.length; i++) {
-        const piece = event.results[i]?.[0]?.transcript?.trim();
-        if (piece) parts.push(piece);
+        const res = event.results[i];
+        const piece = res?.[0]?.transcript?.trim();
+        if (!piece) continue;
+        if (res.isFinal) {
+          finals.push(piece);
+        } else {
+          interim = piece;
+        }
       }
-      const spoken = parts.join(" ").trim();
+      const spoken = [...finals, interim].filter(Boolean).join(" ").trim();
       const prefix = baseInputRef.current;
-      // Always replace from baseInputRef instead of appending — prevents duplicate cascades!
+      // Always replace from baseInputRef instead of appending — zero duplicate cascades!
       setInput(prefix ? `${prefix} ${spoken}` : spoken);
     };
     recognition.onerror = () => {
@@ -342,16 +350,17 @@ export function ChatPane({
     recognition.onend = () => {
       setRecording(false);
       recognitionRef.current = null;
+      setVoiceNote(null);
     };
 
     recognitionRef.current = recognition;
-    setVoiceNote("Browser voice (install faster-whisper on backend for Whisper STT)");
+    setVoiceNote("Live dictation — speak naturally (click mic to stop)");
     setRecording(true);
     recognition.start();
   };
 
   const toggleVoiceInput = async () => {
-    // Stop active browser fallback recognition
+    // Stop active live streaming recognition
     if (recording && recognitionRef.current) {
       recognitionRef.current.stop();
       setRecording(false);
@@ -365,7 +374,17 @@ export function ChatPane({
       return;
     }
 
-    // Prefer MediaRecorder + Local OpenAI Whisper STT
+    // Instant Antigravity-style live streaming dictation (default) when Local Whisper toggle is OFF
+    const win = window as unknown as {
+      SpeechRecognition?: new () => SpeechRecognitionLike;
+      webkitSpeechRecognition?: new () => SpeechRecognitionLike;
+    };
+    if (!useLocalWhisper && (win.SpeechRecognition || win.webkitSpeechRecognition)) {
+      startBrowserSpeechFallback();
+      return;
+    }
+
+    // 100% offline Local Whisper mode (MediaRecorder -> /v1/audio/transcriptions)
     if (
       whisperAvailableRef.current &&
       typeof navigator !== "undefined" &&
@@ -575,24 +594,38 @@ export function ChatPane({
             ))}
           </div>
 
-          <button
-            type="button"
-            onClick={() => {
-              if (autoSpeak) stopSpeaking();
-              setAutoSpeak((v) => !v);
-            }}
-            title="Automatically speak new replies using local audio"
-            className={`pill shrink-0 transition-colors ${
-              autoSpeak ? "bg-forest text-lime border-forest" : "hover:bg-mist"
-            }`}
-          >
-            {autoSpeak ? (
-              <Volume2 className="h-3.5 w-3.5" />
-            ) : (
-              <VolumeX className="h-3.5 w-3.5 text-ink-soft" />
-            )}
-            <span>{autoSpeak ? "Voice Reply ON" : "Voice Reply"}</span>
-          </button>
+          <div className="flex items-center gap-1.5 shrink-0">
+            <button
+              type="button"
+              onClick={() => setUseLocalWhisper((v) => !v)}
+              title="Toggle between instant live dictation and 100% offline local Whisper"
+              className={`pill shrink-0 transition-colors ${
+                useLocalWhisper ? "bg-forest text-lime border-forest" : "hover:bg-mist"
+              }`}
+            >
+              <Mic className="h-3.5 w-3.5" />
+              <span>{useLocalWhisper ? "Whisper Local" : "Live Mic"}</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                if (autoSpeak) stopSpeaking();
+                setAutoSpeak((v) => !v);
+              }}
+              title="Automatically speak new replies using local audio"
+              className={`pill shrink-0 transition-colors ${
+                autoSpeak ? "bg-forest text-lime border-forest" : "hover:bg-mist"
+              }`}
+            >
+              {autoSpeak ? (
+                <Volume2 className="h-3.5 w-3.5" />
+              ) : (
+                <VolumeX className="h-3.5 w-3.5 text-ink-soft" />
+              )}
+              <span>{autoSpeak ? "Voice Reply ON" : "Voice Reply"}</span>
+            </button>
+          </div>
         </div>
 
         {voiceNote && (

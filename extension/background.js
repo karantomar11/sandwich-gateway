@@ -15,6 +15,7 @@ const TARGET_DOMAINS = {
   gemini: "gemini.google.com",
   chatgpt: "chatgpt.com",
   claude: "claude.ai",
+  deepseek: "chat.deepseek.com",
 };
 
 let pollTimer = null;

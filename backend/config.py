@@ -53,9 +53,9 @@ class Settings(BaseSettings):
     KEV_STRATEGY: Literal["choice", "rubric"] = "rubric"
     KEV_TIMEOUT_SECONDS: float = 5.0
 
-    # Cloud Transport: "api" (OpenAI/Gemini API) or "bridge" (Zero-API Chrome Extension queue)
+    # Cloud Transport: "api" (OpenAI/Gemini/DeepSeek API) or "bridge" (Zero-API Chrome Extension queue)
     CLOUD_TRANSPORT: Literal["api", "bridge"] = "api"
-    BRIDGE_TARGET: Literal["gemini", "chatgpt", "claude"] = "gemini"
+    BRIDGE_TARGET: Literal["gemini", "chatgpt", "claude", "deepseek"] = "gemini"
     BRIDGE_TIMEOUT_SECONDS: float = 90.0
 
     # Cloud Reasoning Lanes (OpenAI / Gemini OpenAI-compatible endpoints)

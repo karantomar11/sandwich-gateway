@@ -160,10 +160,11 @@ async def execute_sandwich_pipeline(
             rehydrate_ms = _ms_since(t_fallback)
             engine_used = f"local:{settings.LOCAL_LLM_MODEL} (fallback from {kev_decision.route})"
         else:
-            # Step 5: Bottom Bread — Instant deterministic vault restore + optional LLM polish
+            # Step 5: Bottom Bread — Instant <1ms deterministic vault restore;
+            # only spend a second local LLM pass when private local PDF context needs weaving in.
             t_rehydrate = time.perf_counter()
             vault_restored = fast_rehydrate_text(cloud_answer, scrub_vault)
-            if settings.SCRUB_MODE == "fast" or (is_cpu_under_pressure() and not mcp_result.context_text):
+            if settings.SCRUB_MODE == "fast" or not mcp_result.context_text:
                 final_answer = vault_restored
                 engine_used = f"{scrub_engine} -> {cloud_engine_label} -> local:fast-vault (<1ms)"
             else:

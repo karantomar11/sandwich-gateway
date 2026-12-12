@@ -369,7 +369,7 @@ class LocalInferenceClient:
             if asm_result:
                 return asm_result, "llm.asm/asm-llm"
 
-        # 2. Default: local Gemma 4B via LOCAL_LLM_URL
+        # 2. Default: local Gemma 4B via LOCAL_LLM_URL (120-token cap keeps Top-Bread fast)
         try:
             sanitized = await self.chat_completion(
                 messages=[
@@ -377,7 +377,7 @@ class LocalInferenceClient:
                     {"role": "user", "content": user_blob},
                 ],
                 temperature=0.0,
-                max_tokens=256,
+                max_tokens=120,
             )
             if sanitized:
                 return sanitized, f"local:{settings.LOCAL_LLM_MODEL}"

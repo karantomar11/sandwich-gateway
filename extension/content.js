@@ -80,6 +80,28 @@
         '[data-testid="chat-message-text"]',
       ],
     },
+    deepseek: {
+      input: [
+        "textarea#chat-input",
+        'textarea[placeholder*="Message"]',
+        "textarea",
+        'div[contenteditable="true"]',
+      ],
+      sendButton: [
+        'div[role="button"][aria-disabled="false"]:has(svg)',
+        'button[aria-label*="Send"]',
+        'button[type="submit"]',
+      ],
+      stopButton: [
+        'button[aria-label*="Stop"]',
+        'div[role="button"][aria-label*="Stop"]',
+      ],
+      assistantMessages: [
+        ".ds-markdown.ds-markdown--block",
+        ".ds-markdown",
+        'div[class*="markdown"]',
+      ],
+    },
   };
 
   const PERIODIC_CHECK_MS = 500;
@@ -93,6 +115,7 @@
     if (host.includes("gemini.google.com")) return "gemini";
     if (host.includes("chatgpt.com")) return "chatgpt";
     if (host.includes("claude.ai")) return "claude";
+    if (host.includes("chat.deepseek.com")) return "deepseek";
     return "gemini";
   }
 
