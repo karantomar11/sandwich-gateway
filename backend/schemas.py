@@ -39,6 +39,7 @@ class ChatCompletionRequest(BaseModel):
     max_tokens: int | None = Field(default=1024, ge=1)
     stream: bool = False
     use_local_docs: bool = True
+    force_local_fallback: bool = False
 
 
 # ---------------------------------------------------------------------------
@@ -88,6 +89,8 @@ class PrivacyInspectorMetadata(BaseModel):
     engine_used: str = ""
     cloud_transport_used: str = "local_only"
     fallback_triggered: bool = False
+    cloud_timeout_error: str | None = None
+    bridge_diagnostic: str | None = None
     latency_breakdown_ms: LatencyBreakdownMs
 
 

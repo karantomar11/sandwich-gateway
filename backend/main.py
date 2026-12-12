@@ -13,6 +13,7 @@ from fastapi.responses import Response
 
 from config import settings
 from engines.chrome_bridge import chrome_bridge
+from engines.fast_scrubber import get_custom_redact_terms, set_runtime_custom_terms
 from engines.local_client import local_client
 from engines.resource_guard import apply_thread_and_memory_caps
 from engines.voice_client import (
@@ -100,6 +101,19 @@ async def health() -> HealthResponse:
 async def telemetry() -> TelemetryResponse:
     """Return live per-core CPU, RAM, GPU, and process telemetry without blocking the event loop."""
     return await asyncio.to_thread(get_telemetry_snapshot)
+
+
+@app.get("/redact-terms", tags=["privacy"])
+async def list_redact_terms() -> dict[str, dict[str, str]]:
+    """Return active custom project/client codename redaction terms."""
+    return {"terms": get_custom_redact_terms()}
+
+
+@app.post("/redact-terms", tags=["privacy"])
+async def update_redact_terms(payload: dict[str, str] | list[str]) -> dict[str, dict[str, str]]:
+    """Update runtime custom codename redaction blocklist (e.g. {'VaultMesh-Core': 'PROJECT'})."""
+    set_runtime_custom_terms(payload)
+    return {"terms": get_custom_redact_terms()}
 
 
 @app.post("/upload", response_model=UploadResponse, tags=["mcp"])

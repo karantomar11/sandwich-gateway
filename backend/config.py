@@ -37,9 +37,12 @@ class Settings(BaseSettings):
     MAX_CPU_THREADS: int = 4
     MAX_CONCURRENT_LOCAL_INFERENCE: int = 1
     CPU_PRESSURE_THRESHOLD_PCT: float = 75.0
-    # Fast-path scrubbing: "hybrid" (sub-ms deterministic scrub + LLM compress only for large context),
+    # Scrubbing mode: "hybrid" (sub-ms fast scrub + LLM compress/rewrite),
     # "fast" (pure <1ms deterministic scrub + vault re-hydration, zero GPU/CPU spike), or "llm"
     SCRUB_MODE: Literal["hybrid", "fast", "llm"] = "hybrid"
+    # Custom project/client codename blocklist (comma-separated, e.g. "VaultMesh-Core:PROJECT,Acme:CLIENT")
+    CUSTOM_REDACT_TERMS: str = ""
+    REDACT_TERMS_FILE: str = "./redact_terms.json"
 
     # Local Embeddings (Gemma Embeddings OpenAI-compatible endpoint)
     EMBED_URL: str = "http://127.0.0.1:8081/v1"

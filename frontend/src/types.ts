@@ -34,6 +34,8 @@ export interface PrivacyInspectorMetadata {
   engine_used: string;
   cloud_transport_used: string;
   fallback_triggered: boolean;
+  cloud_timeout_error?: string | null;
+  bridge_diagnostic?: string | null;
   latency_breakdown_ms: LatencyBreakdownMs;
 }
 

@@ -22,13 +22,24 @@ logger = logging.getLogger(__name__)
 _FALLBACK_EMBED_DIM = 512
 
 SCRUB_SYSTEM_PROMPT = """You are the Top-Bread Air-Gap Rewriter for a local privacy gateway.
-Rewrite the user's request from scratch into a TINY, COMPLETELY ANONYMIZED, NEUTRAL technical prompt for an untrusted cloud model.
+Rewrite the user's request into a clean, anonymized, neutral technical prompt for an untrusted cloud model.
 
 STRICT RULES:
-1. DO NOT copy the user's original sentences, personal story, urgency ("I'm swamped", "board review"), or conversational tone.
-2. REMOVE ALL PII, cities, company names, people, dates, budgets, IBANs, IDs, and placeholders like [PERSON_1]/[ORG_1]/[EMAIL_1] unless structurally required.
-3. COMPRESS AGGRESSIVELY into 2-4 crisp, neutral, textbook sentences containing ONLY the abstract technical, architectural, or legal reasoning questions the cloud needs to answer.
+1. DO NOT copy conversational filler, greetings, or personal urgency ("hey so the thing is", "I'm swamped").
+2. REMOVE ALL PII, personal names, emails, phones, IBANs, secrets, and company/project names (keep generic placeholders like [PROJECT_1] only if structurally needed).
+3. PRESERVE ALL TECHNICAL SPECIFICATIONS: keep every library/crate/framework name, API endpoint path, OS API name, hardware constraint, protocol comparison, metric, and EVERY numbered sub-question (1., 2., 3.). Never delete technical details.
 4. Output ONLY the rewritten query text. No preamble, no quotes, no markdown fences."""
+
+SCRUB_HEAVY_SYSTEM_PROMPT = """You are the Top-Bread Air-Gap Rewriter for a CLOUD_HEAVY technical reasoning request.
+Your job is to strip conversational filler and any remaining PII while STRICTLY PRESERVING 100% of the technical depth.
+
+MANDATORY PRESERVATION RULES:
+1. KEEP every library, crate, framework, and runtime name (e.g. axum, tokio, Tauri v2, MLX, PyTorch, PostgreSQL).
+2. KEEP every OS API, entitlement, and endpoint path verbatim (e.g. AXUIElement, App Sandbox, /v1/messages, Unix domain sockets vs. HTTP/2).
+3. KEEP every hardware & performance spec (e.g. 8 GB M1, RPO, RTO, cosine similarity, latency budgets).
+4. KEEP every numbered sub-question (1., 2., 3., ...) intact so the cloud model answers all parts completely.
+5. REMOVE only conversational fluff, personal stories, and any unredacted personal/company names or secrets.
+6. Output ONLY the clean technical prompt. No preamble or markdown fences."""
 
 REHYDRATE_SYSTEM_PROMPT = """You are the Bottom-Bread Local Re-Hydration engine running strictly on-device.
 You are given:
@@ -355,32 +366,37 @@ class LocalInferenceClient:
         self,
         raw_prompt: str,
         local_context: str = "",
+        lane: str = "CLOUD_FAST",
     ) -> tuple[str, str]:
-        """Strip PII + stylometry and compress local context into a tiny generic query.
+        """Strip PII + stylometry while preserving technical specs for cloud reasoning.
 
         Returns:
             (sanitized_payload, scrub_engine_label)
         """
+        is_heavy = lane == "CLOUD_HEAVY"
+        system_prompt = SCRUB_HEAVY_SYSTEM_PROMPT if is_heavy else SCRUB_SYSTEM_PROMPT
+        token_cap = 280 if is_heavy else 160
+
         user_blob = f"USER REQUEST:\n{raw_prompt}"
         if local_context:
             user_blob += f"\n\nPRIVATE LOCAL CONTEXT:\n{local_context}"
 
         # 1. Try optional zero-bloat llm.asm binary if enabled
         if settings.USE_LLM_ASM:
-            asm_prompt = f"{SCRUB_SYSTEM_PROMPT}\n\n{user_blob}\n\nSANITIZED QUERY:\n"
-            asm_result = await self.run_llm_asm(asm_prompt, max_tokens=256)
+            asm_prompt = f"{system_prompt}\n\n{user_blob}\n\nSANITIZED QUERY:\n"
+            asm_result = await self.run_llm_asm(asm_prompt, max_tokens=token_cap)
             if asm_result:
                 return asm_result, "llm.asm/asm-llm"
 
-        # 2. Default: local Gemma 4B via LOCAL_LLM_URL (120-token cap keeps Top-Bread fast)
+        # 2. Default: local LLM via LOCAL_LLM_URL
         try:
             sanitized = await self.chat_completion(
                 messages=[
-                    {"role": "system", "content": SCRUB_SYSTEM_PROMPT},
+                    {"role": "system", "content": system_prompt},
                     {"role": "user", "content": user_blob},
                 ],
                 temperature=0.0,
-                max_tokens=120,
+                max_tokens=token_cap,
             )
             if sanitized:
                 return sanitized, f"local:{settings.LOCAL_LLM_MODEL}"

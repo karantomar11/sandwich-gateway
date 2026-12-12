@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import time
 import uuid
 from dataclasses import dataclass
 
@@ -15,6 +16,10 @@ logger = logging.getLogger(__name__)
 class BridgeTimeoutError(RuntimeError):
     """Raised when the Chrome Extension worker does not return a result within timeout."""
 
+    def __init__(self, message: str, diagnostic: str = "bridge_timeout") -> None:
+        super().__init__(message)
+        self.diagnostic = diagnostic
+
 
 @dataclass
 class BridgeJob:
@@ -25,6 +30,8 @@ class BridgeJob:
     lane: str
     sanitized_payload: str
     future: asyncio.Future[tuple[str, str]]
+    queued_at: float = 0.0
+    picked_up_at: float | None = None
 
 
 class ChromeBridgeQueue:
@@ -64,6 +71,7 @@ class ChromeBridgeQueue:
             lane=lane,
             sanitized_payload=sanitized_payload,
             future=future,
+            queued_at=time.monotonic(),
         )
         self._inflight[job_id] = job
         await self._pending_queue.put(job)
@@ -78,15 +86,22 @@ class ChromeBridgeQueue:
         try:
             return await asyncio.wait_for(future, timeout=timeout)
         except asyncio.TimeoutError as exc:
-            logger.warning(
-                "Chrome Bridge job %s timed out after %.1fs (target=%s).",
-                job_id,
-                timeout,
-                resolved_target,
-            )
-            raise BridgeTimeoutError(
-                f"Chrome Bridge timed out after {timeout:.0f}s waiting for {resolved_target} tab."
-            ) from exc
+            if job.picked_up_at is None:
+                diagnostic = "extension_not_polling"
+                detail = (
+                    f"Chrome Bridge job {job_id} timed out after {timeout:.0f}s: "
+                    f"extension never polled /bridge/next for target '{resolved_target}'."
+                )
+            else:
+                wait_after_pickup = time.monotonic() - job.picked_up_at
+                diagnostic = "tab_still_generating_or_selector_mismatch"
+                detail = (
+                    f"Chrome Bridge job {job_id} timed out after {timeout:.0f}s "
+                    f"({wait_after_pickup:.1f}s after pickup on '{resolved_target}' tab — "
+                    "tab still generating or DOM selector mismatch)."
+                )
+            logger.warning("%s [diagnostic=%s]", detail, diagnostic)
+            raise BridgeTimeoutError(detail, diagnostic=diagnostic) from exc
         finally:
             self._inflight.pop(job_id, None)
 
@@ -96,6 +111,7 @@ class ChromeBridgeQueue:
             job = self._pending_queue.get_nowait()
             # Skip jobs that already timed out while waiting in queue
             if job.job_id in self._inflight and not job.future.done():
+                job.picked_up_at = time.monotonic()
                 return job
         return None
 

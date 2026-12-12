@@ -37,7 +37,8 @@ export async function uploadLocalDoc(file: File): Promise<UploadedDoc> {
 
 export async function sendChatCompletion(
   messages: Array<{ role: string; content: string }>,
-  useLocalDocs = true
+  useLocalDocs = true,
+  forceLocalFallback = false
 ): Promise<ChatCompletionResponse> {
   const res = await fetch(`${API_BASE_URL}/v1/chat/completions`, {
     method: "POST",
@@ -48,6 +49,7 @@ export async function sendChatCompletion(
       temperature: 0.2,
       max_tokens: 1024,
       use_local_docs: useLocalDocs,
+      force_local_fallback: forceLocalFallback,
     }),
   });
   if (!res.ok) {

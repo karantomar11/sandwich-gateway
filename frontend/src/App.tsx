@@ -157,7 +157,7 @@ export default function App() {
     }
   };
 
-  const handleSendPrompt = async (prompt: string) => {
+  const handleSendPrompt = async (prompt: string, forceLocalFallback = false) => {
     const userItem: ChatThreadItem = {
       id: `user-${Date.now()}`,
       role: "user",
@@ -182,7 +182,7 @@ export default function App() {
           role: m.role,
           content: m.content,
         }));
-        response = await sendChatCompletion(apiMessages, true);
+        response = await sendChatCompletion(apiMessages, true, forceLocalFallback);
       }
 
       const assistantText =

@@ -11,8 +11,95 @@ tiny memory footprint) into a safe, cross-platform (macOS + Linux + Windows) eng
 
 from __future__ import annotations
 
+import json
 import re
 from dataclasses import dataclass, field
+from pathlib import Path
+
+from config import settings
+
+
+# Runtime-mutable custom redaction terms (can also be populated via CUSTOM_REDACT_TERMS or redact_terms.json)
+_RUNTIME_CUSTOM_TERMS: dict[str, str] = {}
+
+
+def set_runtime_custom_terms(terms: dict[str, str] | list[str]) -> dict[str, str]:
+    """Update runtime custom redaction blocklist (e.g. {'VaultMesh-Core': 'PROJECT'})."""
+    _RUNTIME_CUSTOM_TERMS.clear()
+    if isinstance(terms, list):
+        for item in terms:
+            cleaned = str(item).strip()
+            if cleaned:
+                _RUNTIME_CUSTOM_TERMS[cleaned] = "PROJECT"
+    else:
+        for term, label in terms.items():
+            cleaned = str(term).strip()
+            lbl = re.sub(r"[^A-Z0-9_]", "", str(label or "PROJECT").upper()) or "PROJECT"
+            if cleaned:
+                _RUNTIME_CUSTOM_TERMS[cleaned] = lbl
+    return dict(_RUNTIME_CUSTOM_TERMS)
+
+
+def get_custom_redact_terms(extra_terms: dict[str, str] | list[str] | None = None) -> dict[str, str]:
+    """Collect custom redaction terms from .env, optional redact_terms.json, runtime map, and caller."""
+    merged: dict[str, str] = {}
+
+    # 1. From .env CUSTOM_REDACT_TERMS ("VaultMesh-Core:PROJECT,ClientX:CLIENT" or "VaultMesh-Core")
+    if settings.CUSTOM_REDACT_TERMS:
+        for raw_entry in settings.CUSTOM_REDACT_TERMS.split(","):
+            entry = raw_entry.strip()
+            if not entry:
+                continue
+            if ":" in entry:
+                term, lbl = entry.split(":", 1)
+                term = term.strip()
+                lbl = re.sub(r"[^A-Z0-9_]", "", lbl.strip().upper()) or "PROJECT"
+            else:
+                term, lbl = entry, "PROJECT"
+            if term:
+                merged[term] = lbl
+
+    # 2. From optional local redact_terms.json
+    if settings.REDACT_TERMS_FILE:
+        backend_dir = Path(__file__).resolve().parent.parent
+        path = Path(settings.REDACT_TERMS_FILE)
+        if not path.is_absolute():
+            path = (backend_dir / path).resolve()
+        if path.exists() and path.is_file():
+            try:
+                loaded = json.loads(path.read_text(encoding="utf-8"))
+                if isinstance(loaded, list):
+                    for item in loaded:
+                        s = str(item).strip()
+                        if s:
+                            merged[s] = "PROJECT"
+                elif isinstance(loaded, dict):
+                    for term, lbl in loaded.items():
+                        s = str(term).strip()
+                        clean_lbl = re.sub(r"[^A-Z0-9_]", "", str(lbl or "PROJECT").upper()) or "PROJECT"
+                        if s:
+                            merged[s] = clean_lbl
+            except Exception:
+                pass
+
+    # 3. Runtime terms (via API/UI)
+    merged.update(_RUNTIME_CUSTOM_TERMS)
+
+    # 4. Per-call override terms (useful in tests)
+    if extra_terms:
+        if isinstance(extra_terms, list):
+            for item in extra_terms:
+                s = str(item).strip()
+                if s:
+                    merged[s] = "PROJECT"
+        else:
+            for term, lbl in extra_terms.items():
+                s = str(term).strip()
+                clean_lbl = re.sub(r"[^A-Z0-9_]", "", str(lbl or "PROJECT").upper()) or "PROJECT"
+                if s:
+                    merged[s] = clean_lbl
+
+    return merged
 
 
 @dataclass
@@ -26,6 +113,7 @@ class ScrubResult:
 
 # Ordered from most specific to most general so overlapping patterns don't collide
 _PII_RULES: list[tuple[str, re.Pattern[str]]] = [
+    ("SECRET", re.compile(r"\b(?:ghp_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|sk-[A-Za-z0-9_-]{20,}|AIza[0-9A-Za-z_-]{30,}|xox[baprs]-[A-Za-z0-9-]{10,}|AKIA[0-9A-Z]{16})\b")),
     ("EMAIL", re.compile(r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b")),
     ("IBAN", re.compile(r"\b[A-Z]{2}\d{2}[A-Z0-9]{11,30}\b")),
     ("SSN", re.compile(r"\b\d{3}-\d{2}-\d{4}\b")),
@@ -156,8 +244,13 @@ def compress_context_rtk_style(
     return " | ".join(ln for _, ln in chosen)[:max_chars]
 
 
-def fast_scrub_text(raw_prompt: str, local_context: str = "", max_context_chars: int = 750) -> ScrubResult:
-    """Deterministically scrub PII & stylometry + RTK-compress context in <1ms."""
+def fast_scrub_text(
+    raw_prompt: str,
+    local_context: str = "",
+    max_context_chars: int = 750,
+    custom_terms: dict[str, str] | list[str] | None = None,
+) -> ScrubResult:
+    """Deterministically scrub custom codenames, PII, secrets & stylometry + RTK-compress context in <1ms."""
     vault: dict[str, str] = {}
     reverse_map: dict[str, str] = {}
     counters: dict[str, int] = {}
@@ -175,8 +268,17 @@ def fast_scrub_text(raw_prompt: str, local_context: str = "", max_context_chars:
         entity_types.add(label)
         return placeholder
 
+    # Build compiled custom blocklist rules (longest terms first to prevent partial overlaps)
+    active_custom = get_custom_redact_terms(custom_terms)
+    custom_rules: list[tuple[str, re.Pattern[str]]] = [
+        (lbl, re.compile(rf"(?<!\w){re.escape(term)}(?!\w)", re.IGNORECASE))
+        for term, lbl in sorted(active_custom.items(), key=lambda kv: len(kv[0]), reverse=True)
+    ]
+
     def _apply_pii(text: str) -> str:
         out = text
+        for label, pattern in custom_rules:
+            out = pattern.sub(lambda m, lbl=label: _replace_with_token(lbl, m), out)
         for label, pattern in _PII_RULES:
             out = pattern.sub(lambda m, lbl=label: _replace_with_token(lbl, m), out)
         return out

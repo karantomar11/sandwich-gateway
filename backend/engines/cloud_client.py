@@ -24,7 +24,11 @@ BLIND_CLOUD_SYSTEM_PROMPT = (
 
 
 class CloudWatchdogError(RuntimeError):
-    """Raised when a cloud call times out or fails, triggering local fallback."""
+    """Raised when a cloud call times out or fails, triggering explicit timeout or fallback."""
+
+    def __init__(self, message: str, diagnostic: str = "cloud_error") -> None:
+        super().__init__(message)
+        self.diagnostic = diagnostic
 
 
 def split_prompt_into_shards(sanitized_payload: str, max_shards: int = 3) -> list[str]:
@@ -205,7 +209,7 @@ class CloudInferenceClient:
                         max_tokens=max_tokens,
                     )
                     return content, label, "api_fallback"
-                raise CloudWatchdogError(str(exc)) from exc
+                raise CloudWatchdogError(str(exc), diagnostic=exc.diagnostic) from exc
 
         return await self._complete_via_api(
             lane=lane,

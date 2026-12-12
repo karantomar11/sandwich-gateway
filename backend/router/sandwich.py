@@ -81,6 +81,8 @@ async def execute_sandwich_pipeline(
     cloud_ms = 0
     rehydrate_ms = 0
     fallback_triggered = False
+    cloud_timeout_error: str | None = None
+    bridge_diagnostic: str | None = None
     cloud_tokens_sent = 0
     sanitized_payload = ""
     engine_used = f"local:{settings.LOCAL_LLM_MODEL}"
@@ -124,9 +126,25 @@ async def execute_sandwich_pipeline(
                 sanitized_payload, scrub_engine = await local_client.scrub_and_compress(
                     raw_prompt=fast_result.sanitized_text,
                     local_context="",
+                    lane=kev_decision.route,
                 )
-            # Safety belt: ensure zero raw PII survived local LLM rewrite
+            # Safety belt: ensure zero raw PII or custom codenames survived local LLM rewrite
             sanitized_payload = fast_scrub_text(sanitized_payload).sanitized_text
+
+            # Technical-spec preservation guard for CLOUD_HEAVY:
+            # If a tiny local rewriter over-compressed (>60% dropped) or deleted critical
+            # API paths / specs, prefer the clean <1ms pre-scrubbed technical payload.
+            if kev_decision.route == "CLOUD_HEAVY":
+                pre_tokens = max(1, estimate_tokens(fast_result.sanitized_text))
+                post_tokens = estimate_tokens(sanitized_payload)
+                if post_tokens < int(pre_tokens * 0.4):
+                    logger.info(
+                        "Top-Bread over-compression guard triggered (%d -> %d tokens); preserving pre-scrubbed technical specs.",
+                        pre_tokens,
+                        post_tokens,
+                    )
+                    sanitized_payload = fast_result.sanitized_text
+                    scrub_engine = "local:fast-scrubber (spec-guard)"
         scrub_ms = _ms_since(t_scrub)
         cloud_tokens_sent = estimate_tokens(sanitized_payload)
 
@@ -154,29 +172,49 @@ async def execute_sandwich_pipeline(
                     )
                 )
         except CloudWatchdogError as exc:
-            logger.warning("Cloud lane failed (%s); falling back to local generation.", exc)
+            logger.warning(
+                "Cloud lane %s failed (%s) [diagnostic=%s].",
+                kev_decision.route,
+                exc,
+                exc.diagnostic,
+            )
             fallback_triggered = True
-            cloud_transport_used = "local_fallback"
+            cloud_timeout_error = str(exc)
+            bridge_diagnostic = exc.diagnostic
+            cloud_transport_used = "cloud_timeout"
         cloud_ms = _ms_since(t_cloud)
 
         if fallback_triggered or cloud_answer is None:
-            t_fallback = time.perf_counter()
-            async with local_inference_slot("local_fallback"):
-                final_answer = await local_client.answer_locally(
-                    conversation_messages=conversation_dicts,
-                    local_context=mcp_result.context_text,
-                    temperature=temperature,
-                    max_tokens=min(max_tokens, 512) if is_cpu_under_pressure() else max_tokens,
+            # Never silently downgrade CLOUD_HEAVY to a tiny local model (prevents hallucinations & wasted time)
+            if kev_decision.route == "CLOUD_HEAVY" and not request.force_local_fallback:
+                rehydrate_ms = 0
+                engine_used = f"timeout:{kev_decision.route}"
+                final_answer = (
+                    f"**Cloud Heavy timed out** ({cloud_timeout_error or 'No response from cloud provider'}).\n\n"
+                    f"- **Diagnostic:** `{bridge_diagnostic or 'cloud_timeout'}`\n"
+                    "- **Why we stopped:** Refused to silently fall back to a tiny local model for a `CLOUD_HEAVY` task.\n"
+                    "- **Next step:** Use **Retry Cloud**, check/switch your open cloud tab (or click **Force Grab Latest Reply** in the extension), or click **Force Local Anyway**."
                 )
-            rehydrate_ms = _ms_since(t_fallback)
-            engine_used = f"local:{settings.LOCAL_LLM_MODEL} (fallback from {kev_decision.route})"
+            else:
+                cloud_transport_used = "local_fallback"
+                t_fallback = time.perf_counter()
+                async with local_inference_slot("local_fallback"):
+                    final_answer = await local_client.answer_locally(
+                        conversation_messages=conversation_dicts,
+                        local_context=mcp_result.context_text,
+                        temperature=temperature,
+                        max_tokens=min(max_tokens, 512) if is_cpu_under_pressure() else max_tokens,
+                    )
+                rehydrate_ms = _ms_since(t_fallback)
+                engine_used = f"local:{settings.LOCAL_LLM_MODEL} (fallback from {kev_decision.route})"
         else:
-            # Step 5: Bottom Bread — Instant <1ms vault restore; run local LLM synthesis
-            # when merging multi-provider fan-out replies OR weaving private local PDF context.
+            # Step 5: Bottom Bread — ONLY invoke local LLM when merging local PDF chunks
+            # or multi-provider fan-out answers; otherwise run <1ms deterministic vault swap.
             t_rehydrate = time.perf_counter()
             vault_restored = fast_rehydrate_text(cloud_answer, scrub_vault)
-            needs_local_merge = bool(mcp_result.context_text) or cloud_engine_label.startswith("fanout[")
-            if settings.SCRUB_MODE == "fast" or not needs_local_merge:
+            has_pdf_context = bool(mcp_result.chunks)
+            used_fanout = cloud_engine_label.startswith("fanout[")
+            if settings.SCRUB_MODE == "fast" or (not has_pdf_context and not used_fanout):
                 final_answer = vault_restored
                 engine_used = f"{scrub_engine} -> {cloud_engine_label} -> local:fast-vault (<1ms)"
             else:
@@ -220,6 +258,8 @@ async def execute_sandwich_pipeline(
         engine_used=engine_used,
         cloud_transport_used=cloud_transport_used,
         fallback_triggered=fallback_triggered,
+        cloud_timeout_error=cloud_timeout_error,
+        bridge_diagnostic=bridge_diagnostic,
         latency_breakdown_ms=LatencyBreakdownMs(
             mcp=mcp_ms,
             kev_route=kev_ms,

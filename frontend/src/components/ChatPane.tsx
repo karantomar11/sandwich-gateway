@@ -25,7 +25,7 @@ interface ChatPaneProps {
   uploading: boolean;
   selectedMessageId: string | null;
   onSelectMessage: (id: string) => void;
-  onSendPrompt: (prompt: string) => void;
+  onSendPrompt: (prompt: string, forceLocalFallback?: boolean) => void;
   onUploadFiles: (files: FileList) => void;
 }
 
@@ -588,6 +588,30 @@ export function ChatPane({
                 <div className="break-words">
                   <Markdown text={msg.content} />
                 </div>
+
+                {inspector?.cloud_timeout_error && (
+                  <div
+                    className="mt-3 flex items-center flex-wrap gap-2"
+                    onClick={(e) => e.stopPropagation()}
+                  >
+                    <button
+                      type="button"
+                      disabled={loading}
+                      onClick={() => onSendPrompt(inspector.raw_user_prompt, false)}
+                      className="pill bg-forest text-lime border-forest hover:opacity-90 disabled:opacity-50"
+                    >
+                      Retry Cloud
+                    </button>
+                    <button
+                      type="button"
+                      disabled={loading}
+                      onClick={() => onSendPrompt(inspector.raw_user_prompt, true)}
+                      className="pill hover:bg-mist disabled:opacity-50"
+                    >
+                      Force Local Anyway
+                    </button>
+                  </div>
+                )}
 
                 <div className="mt-3 flex items-center justify-between flex-wrap gap-2 text-[12.5px] text-ink-soft">
                   <div className="flex items-center flex-wrap gap-2">
