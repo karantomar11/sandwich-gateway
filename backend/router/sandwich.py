@@ -105,7 +105,9 @@ async def execute_sandwich_pipeline(
         engine_used = f"local:{settings.LOCAL_LLM_MODEL}"
         cloud_transport_used = "local_only"
     else:
-        # Step 3: Top Bread — Sub-ms deterministic pre-scrub + optional LLM compression
+        # Step 3: Top Bread — 1) <1ms deterministic PII + RTK context pre-scrub,
+        #                     2) Local LLM rewrites & compresses into a tiny neutral query
+        #                        (only skipped if SCRUB_MODE=fast is explicitly set).
         t_scrub = time.perf_counter()
         fast_result = fast_scrub_text(
             raw_prompt=raw_user_prompt,
@@ -113,11 +115,7 @@ async def execute_sandwich_pipeline(
         )
         scrub_vault = fast_result.vault
 
-        use_fast_only = settings.SCRUB_MODE == "fast" or (
-            settings.SCRUB_MODE == "hybrid"
-            and (is_cpu_under_pressure() or local_tokens_processed <= 350)
-        )
-        if use_fast_only:
+        if settings.SCRUB_MODE == "fast":
             sanitized_payload = fast_result.sanitized_text
             scrub_engine = "local:fast-scrubber (<1ms)"
         else:
@@ -126,6 +124,8 @@ async def execute_sandwich_pipeline(
                     raw_prompt=fast_result.sanitized_text,
                     local_context="",
                 )
+            # Safety belt: ensure zero raw PII survived local LLM rewrite
+            sanitized_payload = fast_scrub_text(sanitized_payload).sanitized_text
         scrub_ms = _ms_since(t_scrub)
         cloud_tokens_sent = estimate_tokens(sanitized_payload)
 

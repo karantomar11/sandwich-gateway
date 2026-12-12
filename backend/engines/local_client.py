@@ -21,14 +21,14 @@ logger = logging.getLogger(__name__)
 
 _FALLBACK_EMBED_DIM = 512
 
-SCRUB_SYSTEM_PROMPT = """You are the Top-Bread Air-Gap Scrubber for a local privacy gateway.
-Your ONLY job is to transform the user's request and any private local document context into a TINY, COMPLETELY ANONYMIZED, STYLOMETRY-FREE reasoning query for an untrusted cloud LLM.
+SCRUB_SYSTEM_PROMPT = """You are the Top-Bread Air-Gap Rewriter for a local privacy gateway.
+Rewrite the user's request from scratch into a TINY, COMPLETELY ANONYMIZED, NEUTRAL technical prompt for an untrusted cloud model.
 
 STRICT RULES:
-1. REMOVE ALL PII and identifying details: person names, company/organization names, product codenames, emails, phone numbers, addresses, IBANs, SSNs, IDs, exact dates, exact dollar/euro amounts, and exact numbers. Replace them only if structurally needed with generic placeholders like [Party A], [Organization], [Amount], [Date].
-2. STRIP PERSONAL STYLOMETRY: rewrite in flat, neutral, textbook English. Remove slang, idioms, greetings, and distinctive phrasing.
-3. COMPRESS AGGRESSIVELY: distill large document excerpts into only the abstract structural question or logical problem the cloud needs to solve (typically 1-4 concise sentences).
-4. Output ONLY the sanitized query text. Do NOT include explanations, preambles, or markdown fences."""
+1. DO NOT copy the user's original sentences, personal story, urgency ("I'm swamped", "board review"), or conversational tone.
+2. REMOVE ALL PII, cities, company names, people, dates, budgets, IBANs, IDs, and placeholders like [PERSON_1]/[ORG_1]/[EMAIL_1] unless structurally required.
+3. COMPRESS AGGRESSIVELY into 2-4 crisp, neutral, textbook sentences containing ONLY the abstract technical, architectural, or legal reasoning questions the cloud needs to answer.
+4. Output ONLY the rewritten query text. No preamble, no quotes, no markdown fences."""
 
 REHYDRATE_SYSTEM_PROMPT = """You are the Bottom-Bread Local Re-Hydration engine running strictly on-device.
 You are given:
