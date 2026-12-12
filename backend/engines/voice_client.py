@@ -201,9 +201,28 @@ def _synthesize_with_kokoro_onnx(spoken_text: str, voice: str, speed: float) -> 
             logger.info("Downloading Kokoro-82M voice pack (one-time local cache)...")
             urllib.request.urlretrieve(_KOKORO_VOICES_URL, voices_path)
 
-    if _KOKORO_INSTANCE is None:
-        logger.info("Loading local Kokoro-82M neural TTS engine...")
-        _KOKORO_INSTANCE = Kokoro(str(model_path), str(voices_path))
+    with _MODEL_LOAD_LOCK:
+        if _KOKORO_INSTANCE is None:
+            # On Apple Silicon (M1/M2/M3/M4), prefer CoreML (Metal GPU + Neural Engine)
+            # with tight CPU fallback thread caps so 8GB unified memory stays snappy.
+            if platform.system() == "Darwin" and platform.machine() == "arm64":
+                os.environ.setdefault("ONNX_PROVIDER", "CoreMLExecutionProvider")
+            logger.info(
+                "Loading local Kokoro-82M neural TTS engine (provider=%s)...",
+                os.environ.get("ONNX_PROVIDER", "CPUExecutionProvider"),
+            )
+            try:
+                _KOKORO_INSTANCE = Kokoro(str(model_path), str(voices_path))
+            except Exception as exc:
+                if os.environ.get("ONNX_PROVIDER") == "CoreMLExecutionProvider":
+                    logger.warning(
+                        "CoreMLExecutionProvider failed (%s); falling back to CPUExecutionProvider.",
+                        exc,
+                    )
+                    os.environ["ONNX_PROVIDER"] = "CPUExecutionProvider"
+                    _KOKORO_INSTANCE = Kokoro(str(model_path), str(voices_path))
+                else:
+                    raise
 
     samples, sample_rate = _KOKORO_INSTANCE.create(
         spoken_text,
