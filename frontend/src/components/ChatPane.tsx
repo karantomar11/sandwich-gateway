@@ -121,22 +121,38 @@ function stripMarkdownForBrowserSpeech(text: string): string {
     .trim();
 }
 
-function splitSpeechChunks(text: string, maxChars = 190): string[] {
-  const clean = stripMarkdownForBrowserSpeech(text);
+function splitSpeechChunks(text: string, maxChars = 175): string[] {
+  const clean = stripMarkdownForBrowserSpeech(text)
+    // Insert a space when scraped markdown headings/lists touch punctuation (e.g. "patterns.1.")
+    .replace(/([.!?])([A-Z0-9])/g, "$1 $2");
   if (!clean) return [];
-  const sentences = clean.split(/(?<=[.!?])\s+/).filter(Boolean);
+
+  const rawSentences = clean.split(/(?<=[.!?])\s+/).filter(Boolean);
   const chunks: string[] = [];
-  let current = "";
-  for (const s of sentences) {
-    if (current && current.length + s.length + 1 > maxChars) {
-      chunks.push(current.trim());
-      current = s;
-    } else {
-      current = current ? `${current} ${s}` : s;
+
+  for (const sentence of rawSentences) {
+    if (sentence.length <= maxChars) {
+      if (chunks.length > 0 && chunks[chunks.length - 1].length + sentence.length + 1 <= maxChars) {
+        chunks[chunks.length - 1] = `${chunks[chunks.length - 1]} ${sentence}`;
+      } else {
+        chunks.push(sentence);
+      }
+      continue;
     }
+    // Hard-wrap long run-on sentences on word boundaries so Chrome speechSynthesis never hangs
+    let current = "";
+    for (const word of sentence.split(/\s+/)) {
+      if (current && current.length + word.length + 1 > maxChars) {
+        chunks.push(current.trim());
+        current = word;
+      } else {
+        current = current ? `${current} ${word}` : word;
+      }
+    }
+    if (current.trim()) chunks.push(current.trim());
   }
-  if (current.trim()) chunks.push(current.trim());
-  return chunks.slice(0, 12);
+
+  return chunks.slice(0, 16);
 }
 
 function pickBestNaturalBrowserVoice(): SpeechSynthesisVoice | null {
@@ -188,6 +204,7 @@ export function ChatPane({
   const baseInputRef = useRef<string>("");
   const whisperAvailableRef = useRef<boolean>(true);
   const audioPlayerRef = useRef<HTMLAudioElement | null>(null);
+  const activeUtteranceRef = useRef<SpeechSynthesisUtterance | null>(null);
   const speechSessionRef = useRef<number>(0);
   const lastAutoSpokenIdRef = useRef<string | null>(null);
   const bottomRef = useRef<HTMLDivElement | null>(null);
@@ -238,32 +255,45 @@ export function ChatPane({
       setLoadingAudioId(null);
       return;
     }
-    const clean = stripMarkdownForBrowserSpeech(text);
-    if (!clean) {
+    const chunks = splitSpeechChunks(text, 175);
+    if (chunks.length === 0) {
       setSpeakingMessageId(null);
       setLoadingAudioId(null);
       return;
     }
+
+    const sessionId = speechSessionRef.current;
     window.speechSynthesis.cancel();
-    const utter = new SpeechSynthesisUtterance(clean);
-    const bestVoice = pickBestNaturalBrowserVoice();
-    if (bestVoice) utter.voice = bestVoice;
-    utter.rate = 1.02;
-    utter.onstart = () => {
-      setLoadingAudioId(null);
-      setSpeakingMessageId(msgId);
-    };
-    utter.onend = () => {
-      setSpeakingMessageId(null);
-      setLoadingAudioId(null);
-    };
-    utter.onerror = () => {
-      setSpeakingMessageId(null);
-      setLoadingAudioId(null);
-    };
     setLoadingAudioId(null);
     setSpeakingMessageId(msgId);
-    window.speechSynthesis.speak(utter);
+
+    const bestVoice = pickBestNaturalBrowserVoice();
+
+    const speakNext = (idx: number) => {
+      if (speechSessionRef.current !== sessionId || idx >= chunks.length) {
+        if (speechSessionRef.current === sessionId) {
+          activeUtteranceRef.current = null;
+          setSpeakingMessageId(null);
+        }
+        return;
+      }
+      const utter = new SpeechSynthesisUtterance(chunks[idx]);
+      if (bestVoice) utter.voice = bestVoice;
+      utter.rate = 1.04;
+      utter.onend = () => speakNext(idx + 1);
+      utter.onerror = () => {
+        if (speechSessionRef.current === sessionId) {
+          activeUtteranceRef.current = null;
+          setSpeakingMessageId(null);
+        }
+      };
+      // Keep reference alive so Chrome GC never drops onend mid-sentence
+      activeUtteranceRef.current = utter;
+      window.speechSynthesis.speak(utter);
+    };
+
+    // 60ms delay after cancel() avoids Chrome macOS silent-drop bug
+    window.setTimeout(() => speakNext(0), 60);
   }, []);
 
   const speakMessage = useCallback(
