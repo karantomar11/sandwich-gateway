@@ -93,6 +93,7 @@ class PrivacyInspectorMetadata(BaseModel):
     bridge_diagnostic: str | None = None
     peak_rss_mb: float | None = None
     memory_pressure: int | None = None
+    subtask_split: str | None = None
     latency_breakdown_ms: LatencyBreakdownMs
 
 

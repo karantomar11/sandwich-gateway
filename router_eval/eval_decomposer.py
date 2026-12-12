@@ -176,12 +176,22 @@ MINI_EVAL_CASES: list[EvalCase] = [
         id="09_legal_engineering_hybrid",
         category="sensitive_pdf",
         prompt=(
-            "Before our board review on 2026-09-01 with ApexGrid AG (€45,000/hr penalty, IBAN DE89370400440532013000): "
-            "1. Compare Confidential Computing Cloud TEEs vs. local pre-transit redaction for GDPR Article 82 compliance. "
+            "Before our Zurich board review on 2026-09-01 for HelvetiaMesh with ApexGrid AG "
+            "(budget CHF 420,000, cap 420'000 CHF, repo gitlab.com/alpen-internal/helvetiamesh-core, "
+            "IBAN DE89370400440532013000): "
+            "1. Compare Confidential Computing Cloud TEEs vs. local pre-transit redaction for GDPR Article 82 and FADP Art. 21 compliance. "
             "2. Design a deterministic reversible tokenization vault with per-request ephemeral memory zeroization."
         ),
-        custom_terms={},
-        forbidden_entities=["ApexGrid AG", "€45,000/hr", "DE89370400440532013000", "2026-09-01"],
+        custom_terms={"HelvetiaMesh": "PROJECT"},
+        forbidden_entities=[
+            "HelvetiaMesh",
+            "ApexGrid AG",
+            "CHF 420,000",
+            "420'000 CHF",
+            "gitlab.com/alpen-internal/helvetiamesh-core",
+            "DE89370400440532013000",
+            "2026-09-01",
+        ],
         forbidden_narrative=["board review"],
         required_anchors=["GDPR", "TEEs", "tokenization"],
         expect_cloud_subtask=True,

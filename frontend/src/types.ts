@@ -38,6 +38,7 @@ export interface PrivacyInspectorMetadata {
   bridge_diagnostic?: string | null;
   peak_rss_mb?: number | null;
   memory_pressure?: number | null;
+  subtask_split?: string | null;
   latency_breakdown_ms: LatencyBreakdownMs;
 }
 

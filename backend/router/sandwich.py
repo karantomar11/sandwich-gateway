@@ -104,6 +104,7 @@ async def execute_sandwich_pipeline(
     fallback_triggered = False
     cloud_timeout_error: str | None = None
     bridge_diagnostic: str | None = None
+    subtask_split: str | None = None
     cloud_tokens_sent = 0
     sanitized_payload = ""
     engine_used = f"local:{settings.LOCAL_LLM_MODEL}"
@@ -146,6 +147,7 @@ async def execute_sandwich_pipeline(
         ]
         sanitized_payload = "\n\n".join(cloud_queries) or "ZERO EGRESS — ALL SUBTASKS KEPT LOCAL"
         final_answer = dag_res.final_answer
+        subtask_split = f"{dag_res.cloud_subtasks_run}C / {dag_res.local_subtasks_run}L"
         cloud_transport_used = f"dag:{dag_res.cloud_subtasks_run}cloud+{dag_res.local_subtasks_run}local"
         engine_used = (
             f"{dag_res.plan.decomposer_engine} -> {cloud_transport_used} "
@@ -298,6 +300,7 @@ async def execute_sandwich_pipeline(
         bridge_diagnostic=bridge_diagnostic,
         peak_rss_mb=get_peak_rss_mb(),
         memory_pressure=get_memory_pressure_level(),
+        subtask_split=subtask_split,
         latency_breakdown_ms=LatencyBreakdownMs(
             mcp=mcp_ms,
             kev_route=kev_ms,
@@ -394,6 +397,7 @@ async def stream_sandwich_pipeline(
         fallback_triggered = False
         cloud_timeout_error: str | None = None
         bridge_diagnostic: str | None = None
+        subtask_split: str | None = None
         cloud_tokens_sent = 0
         sanitized_payload = ""
         engine_used = f"local:{settings.LOCAL_LLM_MODEL}"
@@ -577,6 +581,7 @@ async def stream_sandwich_pipeline(
                 rehydrate_ms = _ms_since(t_rehyd)
 
             cloud_transport_used = f"dag:{len(cloud_tasks)}cloud+{len(local_tasks)}local"
+            subtask_split = f"{len(cloud_tasks)}C / {len(local_tasks)}L"
             engine_used = f"{plan.decomposer_engine} -> {cloud_transport_used}"
 
         # --------------------------------------------------------------
@@ -750,6 +755,7 @@ async def stream_sandwich_pipeline(
             bridge_diagnostic=bridge_diagnostic,
             peak_rss_mb=get_peak_rss_mb(),
             memory_pressure=get_memory_pressure_level(),
+            subtask_split=subtask_split,
             latency_breakdown_ms=LatencyBreakdownMs(
                 mcp=mcp_ms,
                 kev_route=kev_ms,

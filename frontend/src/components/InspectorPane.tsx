@@ -235,12 +235,45 @@ function SandwichCard({ inspector }: { inspector: PrivacyInspectorMetadata | nul
         />
       </div>
 
-      <div className="mt-4 text-[11px] text-ink-faint font-mono truncate" title={inspector.engine_used}>
+      <div className="mt-4 flex items-center flex-wrap gap-1.5 text-[11px] font-mono">
+        {inspector.subtask_split && (
+          <span className="rounded-full bg-forest text-lime px-2.5 py-0.5 font-semibold">
+            DAG {inspector.subtask_split}
+          </span>
+        )}
+        {inspector.peak_rss_mb != null && (
+          <span className="rounded-full border border-line bg-mist px-2.5 py-0.5 text-ink">
+            Peak RSS {Math.round(inspector.peak_rss_mb)} MB
+          </span>
+        )}
+        {inspector.memory_pressure != null && (
+          <span
+            className={`rounded-full border px-2.5 py-0.5 ${
+              inspector.memory_pressure >= 4
+                ? "border-rose-400/50 bg-rose-500/15 text-rose-700"
+                : inspector.memory_pressure >= 2
+                ? "border-amber-400/50 bg-amber-500/15 text-amber-700"
+                : "border-line bg-mist text-ink-soft"
+            }`}
+          >
+            Pressure:{" "}
+            {inspector.memory_pressure >= 4
+              ? "Critical (4)"
+              : inspector.memory_pressure >= 2
+              ? "Warn (2)"
+              : "Normal (1)"}
+          </span>
+        )}
+      </div>
+
+      <div className="mt-2.5 text-[11px] text-ink-faint font-mono truncate" title={inspector.engine_used}>
         {inspector.engine_used}
       </div>
       {inspector.fallback_triggered && (
         <div className="mt-3 rounded-[12px] bg-lime-pale px-3 py-2 text-[12px] text-forest-deep">
-          The cloud didn't answer in time, so the local model finished the job.
+          {inspector.cloud_timeout_error
+            ? `Cloud timeout (${inspector.bridge_diagnostic || "cloud_timeout"}) — refused silent local fallback.`
+            : "The cloud didn't answer in time, so the local model finished the job."}
         </div>
       )}
     </div>

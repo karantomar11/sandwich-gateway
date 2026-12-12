@@ -133,7 +133,7 @@ class ScrubResult:
 
 # Ordered from most specific to most general so overlapping patterns don't collide
 _PII_RULES: list[tuple[str, re.Pattern[str]]] = [
-    ("REPO_URL", re.compile(r"https?://(?:github\.com|gitlab\.com|bitbucket\.org)/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+(?:\.git)?", re.IGNORECASE)),
+    ("REPO_URL", re.compile(r"(?:https?://)?(?:www\.)?(?:github\.com|gitlab\.com|bitbucket\.org)/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+(?:\.git)?", re.IGNORECASE)),
     ("SECRET", re.compile(r"\b(?:ghp_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|sk-[A-Za-z0-9_-]{20,}|AIza[0-9A-Za-z_-]{30,}|xox[baprs]-[A-Za-z0-9-]{10,}|AKIA[0-9A-Z]{16})\b")),
     ("EMAIL", re.compile(r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b")),
     ("IBAN", re.compile(r"\b[A-Z]{2}\d{2}[A-Z0-9]{11,30}\b")),
@@ -142,7 +142,13 @@ _PII_RULES: list[tuple[str, re.Pattern[str]]] = [
     ("IP", re.compile(r"\b(?:\d{1,3}\.){3}\d{1,3}\b")),
     ("REF_ID", re.compile(r"\b[A-Z]{2,5}-\d{2,6}(?:-\d{2,6})?\b")),
     ("PHONE", re.compile(r"(?:\+\d{1,3}[\s.-]?)(?:\(?\d{2,4}\)?[\s.-]?){2,4}\d{2,4}\b")),
-    ("AMOUNT", re.compile(r"(?:[$€£]\s?\d[\d,]*(?:\.\d+)?(?:\s?[KMBkmb]|/hr|/mo)?|\b\d[\d,]*(?:\.\d+)?\s?(?:EUR|USD|GBP)\b)")),
+    (
+        "AMOUNT",
+        re.compile(
+            r"(?:(?:[$€£]|CHF|EUR|USD|GBP|Fr\.)\s?\d[\d,']*(?:\.\d+)?(?:\s?[KMBkmb]|/hr|/mo)?|"
+            r"\b\d[\d,']*(?:\.\d+)?\s?(?:CHF|EUR|USD|GBP|Fr\.)(?:/hr|/mo)?\b)"
+        ),
+    ),
     ("DATE", re.compile(r"\b\d{4}-\d{2}-\d{2}\b|\b\d{1,2}/\d{1,2}/\d{2,4}\b")),
     (
         "ORG",
