@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import re
 import time
 import uuid
 
@@ -36,6 +37,13 @@ def _extract_latest_user_prompt(request: ChatCompletionRequest) -> str:
         if msg.role == "user":
             return msg.text_content().strip()
     return request.messages[-1].text_content().strip()
+
+
+def _has_structured_technical_prompt(text: str) -> bool:
+    """Detect numbered multi-part questions, code blocks, or technical API paths."""
+    has_numbered = bool(re.search(r"(?:^|\s)1\.\s+", text) and re.search(r"(?:^|\s)2\.\s+", text))
+    has_code_or_api = "```" in text or "/v1/" in text or "::" in text
+    return has_numbered or has_code_or_api
 
 
 async def execute_sandwich_pipeline(
@@ -108,9 +116,10 @@ async def execute_sandwich_pipeline(
         engine_used = f"local:{settings.LOCAL_LLM_MODEL}"
         cloud_transport_used = "local_only"
     else:
-        # Step 3: Top Bread — 1) <1ms deterministic PII + RTK context pre-scrub,
-        #                     2) Local LLM rewrites & compresses into a tiny neutral query
-        #                        (only skipped if SCRUB_MODE=fast is explicitly set).
+        # Step 3: Top Bread — 1) <1ms deterministic PII/codename vault + RTK context compression.
+        #                     2) Bypass local LLM rewriter for CLOUD_HEAVY or structured/technical prompts
+        #                        (prevents small local models from answering/truncating Q2 & Q3 and saves ~16s).
+        #                        Keep local LLM rewriter strictly for CLOUD_FAST unstructured prose.
         t_scrub = time.perf_counter()
         fast_result = fast_scrub_text(
             raw_prompt=raw_user_prompt,
@@ -118,7 +127,13 @@ async def execute_sandwich_pipeline(
         )
         scrub_vault = fast_result.vault
 
-        if settings.SCRUB_MODE == "fast":
+        bypass_llm_rewriter = (
+            settings.SCRUB_MODE == "fast"
+            or kev_decision.route == "CLOUD_HEAVY"
+            or _has_structured_technical_prompt(raw_user_prompt)
+        )
+
+        if bypass_llm_rewriter:
             sanitized_payload = fast_result.sanitized_text
             scrub_engine = "local:fast-scrubber (<1ms)"
         else:
@@ -130,21 +145,6 @@ async def execute_sandwich_pipeline(
                 )
             # Safety belt: ensure zero raw PII or custom codenames survived local LLM rewrite
             sanitized_payload = fast_scrub_text(sanitized_payload).sanitized_text
-
-            # Technical-spec preservation guard for CLOUD_HEAVY:
-            # If a tiny local rewriter over-compressed (>60% dropped) or deleted critical
-            # API paths / specs, prefer the clean <1ms pre-scrubbed technical payload.
-            if kev_decision.route == "CLOUD_HEAVY":
-                pre_tokens = max(1, estimate_tokens(fast_result.sanitized_text))
-                post_tokens = estimate_tokens(sanitized_payload)
-                if post_tokens < int(pre_tokens * 0.4):
-                    logger.info(
-                        "Top-Bread over-compression guard triggered (%d -> %d tokens); preserving pre-scrubbed technical specs.",
-                        pre_tokens,
-                        post_tokens,
-                    )
-                    sanitized_payload = fast_result.sanitized_text
-                    scrub_engine = "local:fast-scrubber (spec-guard)"
         scrub_ms = _ms_since(t_scrub)
         cloud_tokens_sent = estimate_tokens(sanitized_payload)
 

@@ -95,9 +95,9 @@ async def _test_cloud_heavy_spec_preservation_and_fast_bottom_bread() -> None:
         confidence=0.95,
     )
 
-    # Simulate an over-aggressive 1.5b local rewriter that tries to crush 337 tokens to 12 tokens
-    over_compressed_scrub = AsyncMock(
-        return_value=("Design a local Rust desktop app with sockets and vectors.", "local:qwen2.5:1.5b")
+    # Top Bread LLM rewriter MUST NOT be called for CLOUD_HEAVY (prevents truncation & saves ~16s)
+    scrub_llm_spy = AsyncMock(
+        side_effect=AssertionError("Top Bread LLM rewriter MUST NOT run for CLOUD_HEAVY!")
     )
     fake_cloud = AsyncMock(
         return_value=(
@@ -117,7 +117,7 @@ async def _test_cloud_heavy_spec_preservation_and_fast_bottom_bread() -> None:
 
     with (
         patch("router.sandwich.evaluate_route", new=AsyncMock(return_value=fake_kev)),
-        patch("router.sandwich.local_client.scrub_and_compress", new=over_compressed_scrub),
+        patch("router.sandwich.local_client.scrub_and_compress", new=scrub_llm_spy),
         patch("router.sandwich.cloud_client.complete_sanitized", new=fake_cloud),
         patch("router.sandwich.local_client.rehydrate_response", new=rehydrate_llm_spy),
     ):
@@ -129,7 +129,11 @@ async def _test_cloud_heavy_spec_preservation_and_fast_bottom_bread() -> None:
     for trap in SENSITIVE_TRAPS:
         assert trap not in pi.sanitized_payload, f"Leaked to cloud: {trap!r}"
 
-    # b) Critical technical specs preserved by over-compression guard
+    # b) Top Bread bypassed local LLM (<50ms), preserved all 3 numbered sections + technical tokens
+    assert scrub_llm_spy.call_count == 0
+    assert pi.latency_breakdown_ms.scrub < 50, f"Top Bread too slow: {pi.latency_breakdown_ms.scrub}ms"
+    for section in ("1.", "2.", "3."):
+        assert section in pi.sanitized_payload, f"Numbered section missing: {section!r}"
     for tech in REQUIRED_TECH_TOKENS:
         assert tech in pi.sanitized_payload, f"Technical token missing from outbound payload: {tech!r}"
 
