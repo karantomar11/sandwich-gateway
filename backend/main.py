@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -13,6 +14,7 @@ from fastapi.responses import Response
 from config import settings
 from engines.chrome_bridge import chrome_bridge
 from engines.local_client import local_client
+from engines.resource_guard import apply_thread_and_memory_caps
 from engines.voice_client import (
     VoiceEngineUnavailableError,
     synthesize_speech_locally,
@@ -43,7 +45,8 @@ logger = logging.getLogger("vpn_of_intelligence")
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
-    """Initialize telemetry counters on startup and close HTTP pools on shutdown."""
+    """Apply resource caps, prime telemetry on startup, and close HTTP pools on shutdown."""
+    apply_thread_and_memory_caps()
     prime_telemetry()
     logger.info(
         "VPN of Intelligence gateway started (LOCAL_LLM=%s, EMBED=%s, KEV=%s, TRANSPORT=%s)",
@@ -95,8 +98,8 @@ async def health() -> HealthResponse:
 
 @app.get("/telemetry", response_model=TelemetryResponse, tags=["system"])
 async def telemetry() -> TelemetryResponse:
-    """Return live per-core CPU, RAM, and process telemetry via psutil."""
-    return get_telemetry_snapshot()
+    """Return live per-core CPU, RAM, GPU, and process telemetry without blocking the event loop."""
+    return await asyncio.to_thread(get_telemetry_snapshot)
 
 
 @app.post("/upload", response_model=UploadResponse, tags=["mcp"])

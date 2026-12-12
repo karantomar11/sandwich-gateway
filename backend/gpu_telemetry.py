@@ -20,8 +20,9 @@ import time
 
 from schemas import GpuSnapshot
 
-_CACHE_TTL_SECONDS = 1.0
+_CACHE_TTL_SECONDS = 2.5
 _cache: tuple[float, GpuSnapshot | None] = (0.0, None)
+_APPLE_TOTAL_MEM_GB: float | None = None
 _GB = 1024 ** 3
 
 
@@ -109,12 +110,15 @@ def _apple_ioreg() -> GpuSnapshot | None:
         return None
     model = re.search(r'"model" = "([^"]+)"', out)
     in_use = re.search(r'"In use system memory"=(\d+)', out)
-    # Apple Silicon shares one pool of memory between CPU and GPU.
-    total = _run(["sysctl", "-n", "hw.memsize"])
-    try:
-        total_gb = round(int(total.strip()) / _GB, 1) if total else None
-    except ValueError:
-        total_gb = None
+    global _APPLE_TOTAL_MEM_GB
+    # Apple Silicon shares one pool of memory between CPU and GPU — cache hw.memsize once.
+    if _APPLE_TOTAL_MEM_GB is None:
+        total = _run(["sysctl", "-n", "hw.memsize"])
+        try:
+            _APPLE_TOTAL_MEM_GB = round(int(total.strip()) / _GB, 1) if total else None
+        except ValueError:
+            _APPLE_TOTAL_MEM_GB = None
+    total_gb = _APPLE_TOTAL_MEM_GB
     return GpuSnapshot(
         name=model.group(1) if model else "Apple GPU",
         vendor="apple",

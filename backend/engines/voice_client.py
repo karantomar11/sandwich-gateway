@@ -9,18 +9,21 @@ import platform
 import re
 import shutil
 import tempfile
+import threading
 import time
 from pathlib import Path
 
 import httpx
 
 from config import settings
+from engines.resource_guard import local_inference_slot
 
 logger = logging.getLogger(__name__)
 
 _FASTER_WHISPER_MODEL = None
 _OPENAI_WHISPER_MODEL = None
 _KOKORO_INSTANCE = None
+_MODEL_LOAD_LOCK = threading.Lock()
 
 _KOKORO_MODEL_URL = (
     "https://github.com/thewh1teagle/kokoro-onnx/releases/download/model-files-v1.0/kokoro-v1.0.onnx"
@@ -55,27 +58,31 @@ def _transcribe_with_faster_whisper(audio_path: str) -> str:
     global _FASTER_WHISPER_MODEL
     from faster_whisper import WhisperModel  # type: ignore[import-not-found]
 
-    if _FASTER_WHISPER_MODEL is None:
-        device = settings.WHISPER_DEVICE
-        compute_type = settings.WHISPER_COMPUTE_TYPE
-        if device == "auto":
-            device = "cpu"
-        logger.info(
-            "Loading local faster-whisper model '%s' (device=%s, compute=%s)...",
-            settings.WHISPER_MODEL,
-            device,
-            compute_type,
-        )
-        _FASTER_WHISPER_MODEL = WhisperModel(
-            settings.WHISPER_MODEL,
-            device=device,
-            compute_type=compute_type,
-        )
+    with _MODEL_LOAD_LOCK:
+        if _FASTER_WHISPER_MODEL is None:
+            device = settings.WHISPER_DEVICE
+            compute_type = settings.WHISPER_COMPUTE_TYPE
+            if device == "auto":
+                device = "cpu"
+            threads = max(1, settings.MAX_CPU_THREADS)
+            logger.info(
+                "Loading local faster-whisper model '%s' (device=%s, compute=%s, threads=%d)...",
+                settings.WHISPER_MODEL,
+                device,
+                compute_type,
+                threads,
+            )
+            _FASTER_WHISPER_MODEL = WhisperModel(
+                settings.WHISPER_MODEL,
+                device=device,
+                compute_type=compute_type,
+                cpu_threads=threads,
+            )
 
     segments, _info = _FASTER_WHISPER_MODEL.transcribe(
         audio_path,
         vad_filter=True,
-        beam_size=3,
+        beam_size=2,
     )
     return " ".join(seg.text.strip() for seg in segments if seg.text.strip()).strip()
 
@@ -133,9 +140,10 @@ async def transcribe_audio_locally(
         with os.fdopen(tmp_fd, "wb") as f:
             f.write(audio_bytes)
 
-        # 2. faster-whisper (best local CPU/GPU speed + accuracy)
+        # 2. faster-whisper (best local CPU/GPU speed + accuracy, serialized by resource guard)
         try:
-            text = await asyncio.to_thread(_transcribe_with_faster_whisper, tmp_path)
+            async with local_inference_slot("whisper_stt"):
+                text = await asyncio.to_thread(_transcribe_with_faster_whisper, tmp_path)
             ms = int(round((time.perf_counter() - t0) * 1000))
             return text, f"faster-whisper:{settings.WHISPER_MODEL}", ms
         except ImportError:
@@ -145,7 +153,8 @@ async def transcribe_audio_locally(
 
         # 3. openai-whisper
         try:
-            text = await asyncio.to_thread(_transcribe_with_openai_whisper, tmp_path)
+            async with local_inference_slot("openai_whisper_stt"):
+                text = await asyncio.to_thread(_transcribe_with_openai_whisper, tmp_path)
             ms = int(round((time.perf_counter() - t0) * 1000))
             return text, f"openai-whisper:{settings.WHISPER_MODEL}", ms
         except ImportError:
@@ -252,17 +261,18 @@ async def synthesize_speech_locally(
         except Exception as exc:
             logger.warning("Local TTS_URL (%s) failed (%s); trying in-process Kokoro-82M.", base, exc)
 
-    # 2. In-process Kokoro-82M neural TTS (human-like, fast on CPU, 100% local)
+    # 2. In-process Kokoro-82M neural TTS (human-like, fast on CPU, serialized by resource guard)
     try:
-        wav_bytes = await asyncio.wait_for(
-            asyncio.to_thread(
-                _synthesize_with_kokoro_onnx,
-                spoken_text,
-                voice or settings.TTS_VOICE,
-                speed,
-            ),
-            timeout=25.0,
-        )
+        async with local_inference_slot("kokoro_tts"):
+            wav_bytes = await asyncio.wait_for(
+                asyncio.to_thread(
+                    _synthesize_with_kokoro_onnx,
+                    spoken_text,
+                    voice or settings.TTS_VOICE,
+                    speed,
+                ),
+                timeout=25.0,
+            )
         if len(wav_bytes) > 100:
             return wav_bytes, "audio/wav", f"local:kokoro-82m ({voice or settings.TTS_VOICE})"
     except ImportError:

@@ -26,12 +26,17 @@ class Settings(BaseSettings):
     LOCAL_TIMEOUT_SECONDS: float = 60.0
     LOCAL_REASONING_EFFORT: str = "none"  # empty = do not send the field
 
-    # Optional zero-bloat alesha-pro/llm.asm binary hook (~14KB pure x86-64 NASM ELF)
+    # Optional zero-bloat alesha-pro/llm.asm binary hook (~14KB pure x86-64 NASM ELF, Linux only)
     USE_LLM_ASM: bool = False
     LLM_ASM_BIN: str = "../engines/llm.asm/build/asm-llm"
     LLM_ASM_MODEL_PATH: str = "../engines/llm.asm/models/qwen3-0.6b-q8_0.asmbin"
-    LLM_ASM_THREADS: int = 8
+    LLM_ASM_THREADS: int = 4
     LLM_ASM_TIMEOUT_SECONDS: float = 30.0
+
+    # Resource Guard (prevents CPU spikes, race conditions & RAM bandwidth thrashing)
+    MAX_CPU_THREADS: int = 4
+    MAX_CONCURRENT_LOCAL_INFERENCE: int = 1
+    CPU_PRESSURE_THRESHOLD_PCT: float = 75.0
 
     # Local Embeddings (Gemma Embeddings OpenAI-compatible endpoint)
     EMBED_URL: str = "http://127.0.0.1:8081/v1"

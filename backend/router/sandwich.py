@@ -9,6 +9,7 @@ import uuid
 from config import estimate_tokens, settings
 from engines.cloud_client import CloudWatchdogError, cloud_client
 from engines.local_client import local_client
+from engines.resource_guard import is_cpu_under_pressure, local_inference_slot
 from mcp.tools import select_and_run_mcp_tools
 from router.kev_router import evaluate_route
 from schemas import (
@@ -90,12 +91,14 @@ async def execute_sandwich_pipeline(
     if kev_decision.route == "LOCAL_ONLY":
         sanitized_payload = "ZERO EGRESS — PROCESSED 100% ON AMD SILICON"
         t_local = time.perf_counter()
-        final_answer = await local_client.answer_locally(
-            conversation_messages=conversation_dicts,
-            local_context=mcp_result.context_text,
-            temperature=temperature,
-            max_tokens=max_tokens,
-        )
+        local_max_tokens = min(max_tokens, 512) if is_cpu_under_pressure() else max_tokens
+        async with local_inference_slot("local_answer"):
+            final_answer = await local_client.answer_locally(
+                conversation_messages=conversation_dicts,
+                local_context=mcp_result.context_text,
+                temperature=temperature,
+                max_tokens=local_max_tokens,
+            )
         rehydrate_ms = _ms_since(t_local)
         cloud_tokens_sent = 0
         engine_used = f"local:{settings.LOCAL_LLM_MODEL}"
@@ -103,10 +106,11 @@ async def execute_sandwich_pipeline(
     else:
         # Step 3: Top Bread — Local Scrub & Compress
         t_scrub = time.perf_counter()
-        sanitized_payload, scrub_engine = await local_client.scrub_and_compress(
-            raw_prompt=raw_user_prompt,
-            local_context=mcp_result.context_text,
-        )
+        async with local_inference_slot("local_scrub"):
+            sanitized_payload, scrub_engine = await local_client.scrub_and_compress(
+                raw_prompt=raw_user_prompt,
+                local_context=mcp_result.context_text,
+            )
         scrub_ms = _ms_since(t_scrub)
         cloud_tokens_sent = estimate_tokens(sanitized_payload)
 
