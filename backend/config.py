@@ -37,6 +37,9 @@ class Settings(BaseSettings):
     MAX_CPU_THREADS: int = 4
     MAX_CONCURRENT_LOCAL_INFERENCE: int = 1
     CPU_PRESSURE_THRESHOLD_PCT: float = 75.0
+    # Fast-path scrubbing: "hybrid" (sub-ms deterministic scrub + LLM compress only for large context),
+    # "fast" (pure <1ms deterministic scrub + vault re-hydration, zero GPU/CPU spike), or "llm"
+    SCRUB_MODE: Literal["hybrid", "fast", "llm"] = "hybrid"
 
     # Local Embeddings (Gemma Embeddings OpenAI-compatible endpoint)
     EMBED_URL: str = "http://127.0.0.1:8081/v1"

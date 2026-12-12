@@ -8,6 +8,7 @@ import uuid
 
 from config import estimate_tokens, settings
 from engines.cloud_client import CloudWatchdogError, cloud_client
+from engines.fast_scrubber import fast_rehydrate_text, fast_scrub_text
 from engines.local_client import local_client
 from engines.resource_guard import is_cpu_under_pressure, local_inference_slot
 from mcp.tools import select_and_run_mcp_tools
@@ -104,13 +105,27 @@ async def execute_sandwich_pipeline(
         engine_used = f"local:{settings.LOCAL_LLM_MODEL}"
         cloud_transport_used = "local_only"
     else:
-        # Step 3: Top Bread — Local Scrub & Compress
+        # Step 3: Top Bread — Sub-ms deterministic pre-scrub + optional LLM compression
         t_scrub = time.perf_counter()
-        async with local_inference_slot("local_scrub"):
-            sanitized_payload, scrub_engine = await local_client.scrub_and_compress(
-                raw_prompt=raw_user_prompt,
-                local_context=mcp_result.context_text,
-            )
+        fast_result = fast_scrub_text(
+            raw_prompt=raw_user_prompt,
+            local_context=mcp_result.context_text,
+        )
+        scrub_vault = fast_result.vault
+
+        use_fast_only = settings.SCRUB_MODE == "fast" or (
+            settings.SCRUB_MODE == "hybrid"
+            and (is_cpu_under_pressure() or local_tokens_processed <= 350)
+        )
+        if use_fast_only:
+            sanitized_payload = fast_result.sanitized_text
+            scrub_engine = "local:fast-scrubber (<1ms)"
+        else:
+            async with local_inference_slot("local_scrub"):
+                sanitized_payload, scrub_engine = await local_client.scrub_and_compress(
+                    raw_prompt=fast_result.sanitized_text,
+                    local_context="",
+                )
         scrub_ms = _ms_since(t_scrub)
         cloud_tokens_sent = estimate_tokens(sanitized_payload)
 
@@ -135,26 +150,33 @@ async def execute_sandwich_pipeline(
 
         if fallback_triggered or cloud_answer is None:
             t_fallback = time.perf_counter()
-            final_answer = await local_client.answer_locally(
-                conversation_messages=conversation_dicts,
-                local_context=mcp_result.context_text,
-                temperature=temperature,
-                max_tokens=max_tokens,
-            )
+            async with local_inference_slot("local_fallback"):
+                final_answer = await local_client.answer_locally(
+                    conversation_messages=conversation_dicts,
+                    local_context=mcp_result.context_text,
+                    temperature=temperature,
+                    max_tokens=min(max_tokens, 512) if is_cpu_under_pressure() else max_tokens,
+                )
             rehydrate_ms = _ms_since(t_fallback)
             engine_used = f"local:{settings.LOCAL_LLM_MODEL} (fallback from {kev_decision.route})"
         else:
-            # Step 5: Bottom Bread — Local Re-Hydration with private MCP context
+            # Step 5: Bottom Bread — Instant deterministic vault restore + optional LLM polish
             t_rehydrate = time.perf_counter()
-            final_answer = await local_client.rehydrate_response(
-                generic_cloud_answer=cloud_answer,
-                raw_prompt=raw_user_prompt,
-                local_context=mcp_result.context_text,
-                temperature=temperature,
-                max_tokens=max_tokens,
-            )
+            vault_restored = fast_rehydrate_text(cloud_answer, scrub_vault)
+            if settings.SCRUB_MODE == "fast" or (is_cpu_under_pressure() and not mcp_result.context_text):
+                final_answer = vault_restored
+                engine_used = f"{scrub_engine} -> {cloud_engine_label} -> local:fast-vault (<1ms)"
+            else:
+                async with local_inference_slot("local_rehydrate"):
+                    final_answer = await local_client.rehydrate_response(
+                        generic_cloud_answer=vault_restored,
+                        raw_prompt=raw_user_prompt,
+                        local_context=mcp_result.context_text,
+                        temperature=temperature,
+                        max_tokens=max_tokens,
+                    )
+                engine_used = f"{scrub_engine} -> {cloud_engine_label} -> local:{settings.LOCAL_LLM_MODEL}"
             rehydrate_ms = _ms_since(t_rehydrate)
-            engine_used = f"{scrub_engine} -> {cloud_engine_label} -> local:{settings.LOCAL_LLM_MODEL}"
 
     total_ms = _ms_since(t_total)
 

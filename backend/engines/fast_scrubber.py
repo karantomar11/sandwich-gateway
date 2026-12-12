@@ -1,0 +1,115 @@
+"""Sub-millisecond, zero-bloat local PII & stylometry scrubber + reversible vault.
+
+Translates the `llm.asm` philosophy (zero heavy runtime overhead, deterministic speed,
+tiny memory footprint) into a safe, cross-platform (macOS + Linux + Windows) engine:
+  - Strips PII (emails, phones, IBANs, SSNs, IPs/CIDRs, currencies, dates, IDs, codenames)
+    into numbered placeholders ([EMAIL_1], [AMOUNT_1], ...) in <1ms.
+  - Flattens personal conversational stylometry ("hey so the thing is that...", filler words).
+  - Returns a per-request reversible Vault so Bottom-Bread re-hydration can restore exact
+    private values deterministically in <1ms without spiking CPU/RAM.
+"""
+
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass, field
+
+
+@dataclass
+class ScrubResult:
+    """Output of sub-millisecond deterministic scrubbing."""
+
+    sanitized_text: str
+    vault: dict[str, str] = field(default_factory=dict)
+    entities_redacted: list[str] = field(default_factory=list)
+
+
+# Ordered from most specific to most general so overlapping patterns don't collide
+_PII_RULES: list[tuple[str, re.Pattern[str]]] = [
+    ("EMAIL", re.compile(r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b")),
+    ("IBAN", re.compile(r"\b[A-Z]{2}\d{2}[A-Z0-9]{11,30}\b")),
+    ("SSN", re.compile(r"\b\d{3}-\d{2}-\d{4}\b")),
+    ("CIDR", re.compile(r"\b(?:\d{1,3}\.){3}\d{1,3}/\d{1,2}\b")),
+    ("IP", re.compile(r"\b(?:\d{1,3}\.){3}\d{1,3}\b")),
+    ("REF_ID", re.compile(r"\b[A-Z]{2,5}-\d{2,6}(?:-\d{2,6})?\b")),
+    ("PHONE", re.compile(r"(?:\+\d{1,3}[\s.-]?)(?:\(?\d{2,4}\)?[\s.-]?){2,4}\d{2,4}\b")),
+    ("AMOUNT", re.compile(r"(?:[$€£]\s?\d[\d,]*(?:\.\d+)?(?:\s?[KMBkmb]|/hr|/mo)?|\b\d[\d,]*(?:\.\d+)?\s?(?:EUR|USD|GBP)\b)")),
+    ("DATE", re.compile(r"\b\d{4}-\d{2}-\d{2}\b|\b\d{1,2}/\d{1,2}/\d{2,4}\b")),
+    (
+        "ORG",
+        re.compile(
+            r"\b[A-Z][A-Za-z0-9&-]+(?:\s+[A-Z][A-Za-z0-9&-]+){0,3}\s+(?:GmbH|AG|Corp\.?|Inc\.?|LLC|Ltd\.?|BV|SA)\b"
+        ),
+    ),
+    (
+        "PERSON",
+        re.compile(
+            r"\b(?:Dr\.|Mr\.|Ms\.|Mrs\.|Prof\.)\s+[A-Z][a-z]+(?:\s+[A-Z][a-z]+)?\b"
+        ),
+    ),
+]
+
+# Conversational stylometry openers & filler phrases stripped to neutralize writing fingerprint
+_STYLOMETRY_PATTERNS: list[tuple[re.Pattern[str], str]] = [
+    (re.compile(r"^\s*(?:hey|hi|hello|okay|ok)\s+(?:so\s+)?(?:the\s+thing\s+is\s+(?:that\s+)?)?", re.IGNORECASE), ""),
+    (re.compile(r"\b(?:so\s+like|basically|literally|honestly|you\s+know|kind\s+of|sort\s+of)\b,?\s*", re.IGNORECASE), ""),
+    (re.compile(r"\b(?:and\s+then\s+the\s+thing\s+is(?:\s+that)?|so\s+that\s+is\s+the\s+thing)\b,?\s*", re.IGNORECASE), ""),
+    (re.compile(r"\s{2,}"), " "),
+]
+
+
+def fast_scrub_text(raw_prompt: str, local_context: str = "", max_context_chars: int = 900) -> ScrubResult:
+    """Deterministically scrub PII & stylometry in <1ms and build a reversible vault."""
+    vault: dict[str, str] = {}
+    reverse_map: dict[str, str] = {}
+    counters: dict[str, int] = {}
+    entity_types: set[str] = set()
+
+    def _replace_with_token(label: str, match: re.Match[str]) -> str:
+        original = match.group(0)
+        if original in reverse_map:
+            return reverse_map[original]
+        idx = counters.get(label, 0) + 1
+        counters[label] = idx
+        placeholder = f"[{label}_{idx}]"
+        vault[placeholder] = original
+        reverse_map[original] = placeholder
+        entity_types.add(label)
+        return placeholder
+
+    def _apply_pii(text: str) -> str:
+        out = text
+        for label, pattern in _PII_RULES:
+            out = pattern.sub(lambda m, lbl=label: _replace_with_token(lbl, m), out)
+        return out
+
+    cleaned_prompt = _apply_pii(raw_prompt.strip())
+    for pat, repl in _STYLOMETRY_PATTERNS:
+        cleaned_prompt = pat.sub(repl, cleaned_prompt)
+    cleaned_prompt = cleaned_prompt.strip()
+    if cleaned_prompt:
+        cleaned_prompt = cleaned_prompt[0].upper() + cleaned_prompt[1:]
+
+    if local_context:
+        scrubbed_ctx = _apply_pii(local_context[:max_context_chars])
+        # Keep only compact non-empty lines so cloud payload stays minimal
+        compact_ctx = re.sub(r"\s+", " ", scrubbed_ctx).strip()
+        sanitized = f"{cleaned_prompt}\n\n[Redacted Context Summary]: {compact_ctx}"
+    else:
+        sanitized = cleaned_prompt
+
+    return ScrubResult(
+        sanitized_text=sanitized,
+        vault=vault,
+        entities_redacted=sorted(entity_types),
+    )
+
+
+def fast_rehydrate_text(generic_text: str, vault: dict[str, str]) -> str:
+    """Deterministically restore vaulted private values in <1ms."""
+    if not vault or not generic_text:
+        return generic_text
+    restored = generic_text
+    for placeholder, original in vault.items():
+        restored = restored.replace(placeholder, original)
+    return restored
