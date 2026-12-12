@@ -13,6 +13,7 @@ from engines.fast_scrubber import fast_rehydrate_text, fast_scrub_text
 from engines.local_client import local_client
 from engines.resource_guard import is_cpu_under_pressure, local_inference_slot
 from mcp.tools import select_and_run_mcp_tools
+from router.decomposer import execute_subtask_dag
 from router.kev_router import evaluate_route
 from schemas import (
     ChatCompletionChoice,
@@ -115,6 +116,29 @@ async def execute_sandwich_pipeline(
         cloud_tokens_sent = 0
         engine_used = f"local:{settings.LOCAL_LLM_MODEL}"
         cloud_transport_used = "local_only"
+    elif settings.USE_SUBTASK_DECOMPOSER and kev_decision.route == "CLOUD_HEAVY":
+        dag_res = await execute_subtask_dag(
+            raw_prompt=raw_user_prompt,
+            local_context=mcp_result.context_text,
+            temperature=temperature,
+            max_tokens=max_tokens,
+        )
+        scrub_ms = dag_res.decompose_ms
+        cloud_ms = dag_res.execute_ms
+        rehydrate_ms = dag_res.merge_ms
+        cloud_tokens_sent = dag_res.cloud_tokens_sent
+        cloud_queries = [
+            f"[{st.id}] {st.abstract_query}"
+            for st in dag_res.plan.subtasks
+            if st.lane == "cloud"
+        ]
+        sanitized_payload = "\n\n".join(cloud_queries) or "ZERO EGRESS — ALL SUBTASKS KEPT LOCAL"
+        final_answer = dag_res.final_answer
+        cloud_transport_used = f"dag:{dag_res.cloud_subtasks_run}cloud+{dag_res.local_subtasks_run}local"
+        engine_used = (
+            f"{dag_res.plan.decomposer_engine} -> {cloud_transport_used} "
+            f"(peak_rss={dag_res.peak_rss_mb:.0f}MB, pressure={dag_res.max_memory_pressure})"
+        )
     else:
         # Step 3: Top Bread — 1) <1ms deterministic PII/codename vault + RTK context compression.
         #                     2) Bypass local LLM rewriter for CLOUD_HEAVY or structured/technical prompts

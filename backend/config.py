@@ -43,6 +43,8 @@ class Settings(BaseSettings):
     # Custom project/client codename blocklist (comma-separated, e.g. "VaultMesh-Core:PROJECT,Acme:CLIENT")
     CUSTOM_REDACT_TERMS: str = ""
     REDACT_TERMS_FILE: str = "./redact_terms.json"
+    # Depth-1 JSON Subtask Decomposer + Semaphore(1) DAG runner for CLOUD_HEAVY context isolation
+    USE_SUBTASK_DECOMPOSER: bool = False
 
     # Local Embeddings (Gemma Embeddings OpenAI-compatible endpoint)
     EMBED_URL: str = "http://127.0.0.1:8081/v1"

@@ -1,0 +1,432 @@
+"""Depth-1 JSON Subtask Decomposer & Resource-Aware DAG Runner.
+
+Shifts Sandwich Gateway from prompt-level routing to a resource-aware Subtask DAG:
+  1. Separates private/narrative branches (lane="local", 0 cloud tokens) from sterile
+     technical sub-questions (lane="cloud") so NO personal context ("investor demo",
+     "seed budget", "moving private repo") ever leaves the laptop.
+  2. Caps recursion depth at 1 (max 4 leaf subtasks) with constrained JSON schema validation.
+  3. Serializes local subtasks behind Semaphore(1) + macOS memory pressure while overlapping
+     cloud I/O concurrently, recording Peak RSS (MB) and swap pageouts per run.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+import re
+import time
+from dataclasses import dataclass, field
+from typing import Any, Literal
+
+from config import estimate_tokens, settings
+from engines.cloud_client import CloudWatchdogError, cloud_client
+from engines.fast_scrubber import fast_rehydrate_text, fast_scrub_text
+from engines.local_client import local_client, parse_llm_json
+from engines.resource_guard import (
+    get_memory_pressure_level,
+    get_peak_rss_mb,
+    get_swap_pageouts,
+    local_inference_slot,
+)
+
+logger = logging.getLogger(__name__)
+
+SubtaskLane = Literal["local", "cloud"]
+
+MAX_LEAF_SUBTASKS = 4
+
+DECOMPOSER_SYSTEM_PROMPT = """You are a strict JSON Subtask Decomposer for a local-first AI privacy gateway.
+DO NOT ANSWER the user's question. ONLY emit a JSON object decomposing the request into 1 to 4 independent leaf subtasks.
+
+RULES:
+1. Context Separation: Move any personal story, business context ("investor demo", "seed budget", "board review", "private repo migration", secret hygiene) into a `lane: "local"` subtask OR drop it completely from `lane: "cloud"` subtasks.
+2. Sterile Cloud Subtasks: Every `lane: "cloud"` `abstract_query` MUST be a standalone, neutral technical question with ZERO personal narrative, ZERO PII, and ZERO project/company names.
+3. 100% Technical Anchor Preservation: Keep EVERY library/crate/framework name, API endpoint (`/v1/messages`), OS API (`AXUIElement`, `App Sandbox`), protocol (`Unix domain sockets vs. HTTP/2`), and hardware constraint (`8 GB M1`, `cosine similarity`) intact inside the relevant cloud `abstract_query`.
+4. Output ONLY valid JSON matching this exact schema:
+{
+  "subtasks": [
+    {
+      "id": "t1",
+      "lane": "local" | "cloud",
+      "depends_on": [],
+      "abstract_query": "sterile standalone query"
+    }
+  ]
+}"""
+
+# Narrative/business phrases that must NEVER leak into outbound cloud subtasks
+_NARRATIVE_MARKERS = re.compile(
+    r"\b(?:investor\s+demo|seed\s+budget|board\s+review|moving\s+(?:our\s+|a\s+)?private\s+repo|"
+    r"porting\s+\[PROJECT_\d+\]|completely\s+swamped|sign-off|before\s+\[DATE_\d+\]|"
+    r"escrow|staff\s+id|deploy\s+token|staging\s+vpc|seed\s+round|fundraising|"
+    r"private\s+repo|secret\s+hygiene|commit(?:ting)?\s+secrets)\b",
+    re.IGNORECASE,
+)
+
+_LOCAL_SUBTASK_HINTS = (
+    "checklist", "email", "follow-up", "summarize", "summary", "migrate",
+    "migration", "secret", "gitignore", "repo", "draft", "bullet", "board",
+    "investor", "budget", "meeting", "notes",
+)
+
+_CLOUD_SUBTASK_HINTS = (
+    "architect", "architecture", "compare", "design", "rust", "tauri", "mlx",
+    "axum", "tokio", "unix domain", "http/2", "sse", "axuielement", "sandbox",
+    "tcc", "cosine similarity", "vector index", "kubernetes", "postgresql",
+    "raft", "quorum", "wal", "pytorch", "fsdp", "distributed", "failover",
+    "split-brain", "legal", "liability", "indemnity", "gdpr", "contract",
+    "protocol", "latency", "concurrency", "lock-free", "memory pressure",
+)
+
+# Extracts compact hardware/stack context phrases (e.g. "Rust + Tauri v2 + MLX", "8 GB M1")
+_TECH_CONTEXT_RE = re.compile(
+    r"(?:Rust\s*\+\s*Tauri\s*v\d+(?:\s*\+\s*MLX)?|8\s*GB\s*(?:M1|unified memory)[^.,;:\n]*|"
+    r"macOS\s+Apple\s+Silicon|Kubernetes\s*\+\s*PostgreSQL\s*\d+(?:\s*\+\s*Redis\s*Streams)?|"
+    r"PyTorch\s+FSDP2?)",
+    re.IGNORECASE,
+)
+
+
+@dataclass
+class Subtask:
+    id: str
+    lane: SubtaskLane
+    abstract_query: str
+    depends_on: list[str] = field(default_factory=list)
+
+
+@dataclass
+class SubtaskPlan:
+    subtasks: list[Subtask]
+    vault: dict[str, str]
+    decomposer_engine: str
+    entities_redacted: list[str] = field(default_factory=list)
+
+
+@dataclass
+class DagExecutionResult:
+    final_answer: str
+    plan: SubtaskPlan
+    subtask_outputs: dict[str, str]
+    cloud_tokens_sent: int
+    local_subtasks_run: int
+    cloud_subtasks_run: int
+    peak_rss_mb: float
+    max_memory_pressure: int
+    swap_pageouts_delta: int
+    decompose_ms: int
+    execute_ms: int
+    merge_ms: int
+
+
+def _strip_narrative_clauses(text: str) -> str:
+    """Remove personal narrative sentences/clauses while keeping technical clauses intact."""
+    sentences = [s.strip() for s in re.split(r"(?<=[.!?])\s+|\n+", text) if s.strip()]
+    kept: list[str] = []
+    for sent in sentences:
+        # Drop sentences dominated by personal narrative & vaulted PII with no heavy tech anchors
+        has_narrative = bool(_NARRATIVE_MARKERS.search(sent))
+        has_placeholders = bool(re.search(r"\[(?:PERSON|EMAIL|PHONE|IBAN|SECRET|REPO_URL|REF_ID|AMOUNT|DATE|ORG|PROJECT|CIDR)_\d+\]", sent))
+        has_heavy_tech = any(h in sent.lower() for h in _CLOUD_SUBTASK_HINTS)
+
+        if has_narrative and not has_heavy_tech:
+            continue
+        if has_placeholders and not has_heavy_tech:
+            continue
+
+        # If a sentence mixes narrative preamble + technical clause separated by ":" or "—", keep technical tail
+        if has_narrative or has_placeholders:
+            if ":" in sent:
+                tail = sent.split(":", 1)[1].strip()
+                if tail and any(h in tail.lower() for h in _CLOUD_SUBTASK_HINTS):
+                    kept.append(tail)
+                    continue
+            # Strip leftover placeholder tokens and narrative phrases inline
+            cleaned = _NARRATIVE_MARKERS.sub("", sent)
+            cleaned = re.sub(r"\([^)]*\[(?:PERSON|EMAIL|PHONE|IBAN|SECRET|REPO_URL|REF_ID|AMOUNT|DATE|ORG|PROJECT|CIDR)_\d+\][^)]*\)", "", cleaned)
+            cleaned = re.sub(r"\[(?:PERSON|EMAIL|PHONE|IBAN|SECRET|REPO_URL|REF_ID|AMOUNT|DATE|ORG|PROJECT|CIDR)_\d+\]", "", cleaned)
+            cleaned = re.sub(r"\s{2,}", " ", cleaned).strip(" ,;:-—")
+            if cleaned and len(cleaned.split()) >= 4:
+                kept.append(cleaned)
+        else:
+            kept.append(sent)
+
+    return " ".join(kept).strip()
+
+
+def _extract_tech_anchors(text: str) -> list[str]:
+    """Extract high-signal technical anchors (APIs, paths, crates, hardware specs) for verification."""
+    anchors: set[str] = set()
+    for pat in (
+        r"/v\d+/[A-Za-z0-9_/-]+",
+        r"\b[A-Z]{2,}[A-Za-z0-9]*[a-z][A-Za-z0-9]*\b",  # AXUIElement, NSPanel
+        r"\b[a-z0-9_]+::[a-z0-9_:]+\b",                 # tokio::net::UnixStream
+        r"\b[a-z0-9_-]+/[a-z0-9_-]+\b",                 # axum/tokio, HTTP/2
+        r"\b\d+\s*GB\b",                                # 8 GB
+    ):
+        for match in re.findall(pat, text):
+            if not match.startswith("[") and len(match) >= 3:
+                anchors.add(match)
+    return sorted(anchors)
+
+
+def _classify_subtask_lane(text: str) -> SubtaskLane:
+    lower = text.lower()
+    cloud_score = sum(1 for h in _CLOUD_SUBTASK_HINTS if h in lower)
+    local_score = sum(1 for h in _LOCAL_SUBTASK_HINTS if h in lower)
+    if cloud_score >= 1 and cloud_score >= local_score:
+        return "cloud"
+    return "local"
+
+
+def _deterministic_decompose(scrubbed_prompt: str, raw_prompt: str) -> list[Subtask]:
+    """Fast <1ms structural depth-1 decomposer that strictly separates narrative from tech specs."""
+    subtasks: list[Subtask] = []
+
+    # Extract shared compact technical stack/hardware header (never personal narrative)
+    tech_headers = list(dict.fromkeys(_TECH_CONTEXT_RE.findall(scrubbed_prompt)))
+    stack_prefix = f"Target stack/hardware: {', '.join(tech_headers)}. " if tech_headers else ""
+
+    # Detect if prompt has private narrative / repo / secret-hygiene context -> local subtask t0
+    has_private_narrative = bool(_NARRATIVE_MARKERS.search(scrubbed_prompt)) or bool(
+        re.search(r"\[(?:SECRET|REPO_URL|IBAN)_\d+\]", scrubbed_prompt)
+    )
+    if has_private_narrative and any(
+        w in raw_prompt.lower() for w in ("repo", "migrate", "porting", "secret", "board", "investor", "summary", "checklist")
+    ):
+        subtasks.append(
+            Subtask(
+                id="t0",
+                lane="local",
+                abstract_query=(
+                    "Provide a brief on-device privacy & operational checklist for the user's "
+                    "private context (secrets hygiene, redaction boundaries, and stakeholder summary)."
+                ),
+            )
+        )
+
+    # Split numbered sections: "1. ... 2. ... 3. ..."
+    parts = re.split(r"(?:^|\n|\s)(?=\d+\.\s+)", scrubbed_prompt)
+    parts = [p.strip() for p in parts if p.strip()]
+    numbered_items = [p for p in parts if re.match(r"^\d+\.\s+", p)]
+
+    if len(numbered_items) >= 2:
+        max_items = MAX_LEAF_SUBTASKS - len(subtasks)
+        for idx, item in enumerate(numbered_items[:max_items], start=1):
+            clean_item = re.sub(r"^\d+\.\s+", "", item).strip()
+            lane = _classify_subtask_lane(clean_item)
+            if lane == "cloud":
+                sterile = _strip_narrative_clauses(clean_item) or clean_item
+                query = f"{stack_prefix}{sterile}".strip()
+            else:
+                query = clean_item
+            subtasks.append(Subtask(id=f"t{idx}", lane=lane, abstract_query=query))
+        return subtasks
+
+    # Non-numbered prompt: single sterile cloud or local subtask
+    lane = _classify_subtask_lane(scrubbed_prompt)
+    if lane == "cloud":
+        sterile = _strip_narrative_clauses(scrubbed_prompt)
+        query = f"{stack_prefix}{sterile}".strip() if sterile else scrubbed_prompt
+    else:
+        query = scrubbed_prompt
+
+    subtasks.append(Subtask(id="t1", lane=lane, abstract_query=query))
+    return subtasks[:MAX_LEAF_SUBTASKS]
+
+
+def _validate_llm_subtasks(
+    parsed: dict[str, Any] | None,
+    required_anchors: list[str],
+) -> list[Subtask] | None:
+    """Validate constrained JSON output from local LLM decomposer; reject leaks or dropped anchors."""
+    if not parsed or not isinstance(parsed.get("subtasks"), list):
+        return None
+
+    validated: list[Subtask] = []
+    for idx, raw in enumerate(parsed["subtasks"][:MAX_LEAF_SUBTASKS], start=1):
+        if not isinstance(raw, dict):
+            continue
+        lane = str(raw.get("lane", "local")).strip().lower()
+        if lane not in ("local", "cloud"):
+            lane = "local"
+        query = str(raw.get("abstract_query", "")).strip()
+        if not query:
+            continue
+        # Reject if cloud subtask leaked personal narrative markers
+        if lane == "cloud" and _NARRATIVE_MARKERS.search(query):
+            return None
+        deps = raw.get("depends_on", [])
+        if not isinstance(deps, list):
+            deps = []
+        validated.append(
+            Subtask(
+                id=str(raw.get("id") or f"t{idx}"),
+                lane=lane,  # type: ignore[arg-type]
+                abstract_query=query,
+                depends_on=[str(d) for d in deps],
+            )
+        )
+
+    if not validated:
+        return None
+
+    # Ensure technical anchors survived into the decomposed cloud subtasks
+    cloud_blob = " ".join(st.abstract_query for st in validated if st.lane == "cloud")
+    if cloud_blob and required_anchors:
+        missing = [a for a in required_anchors if a not in cloud_blob]
+        if len(missing) > max(1, len(required_anchors) // 3):
+            logger.info("LLM decomposer dropped technical anchors %s; falling back to deterministic DAG.", missing[:4])
+            return None
+
+    return validated
+
+
+async def decompose_prompt(
+    raw_prompt: str,
+    local_context: str = "",
+    use_llm: bool = True,
+    custom_terms: dict[str, str] | list[str] | None = None,
+) -> SubtaskPlan:
+    """Decompose a complex prompt into depth-1 local/cloud subtasks with strict privacy isolation."""
+    scrub = fast_scrub_text(
+        raw_prompt=raw_prompt,
+        local_context=local_context,
+        custom_terms=custom_terms,
+    )
+    anchors = _extract_tech_anchors(scrub.sanitized_text)
+
+    if use_llm and settings.SCRUB_MODE != "fast":
+        try:
+            async with local_inference_slot("json_decomposer"):
+                raw_json = await local_client.chat_completion(
+                    messages=[
+                        {"role": "system", "content": DECOMPOSER_SYSTEM_PROMPT},
+                        {"role": "user", "content": scrub.sanitized_text},
+                    ],
+                    temperature=0.0,
+                    max_tokens=320,
+                    json_mode=True,
+                )
+            parsed = parse_llm_json(raw_json)
+            validated = _validate_llm_subtasks(parsed, anchors)
+            if validated:
+                # Re-scrub every cloud subtask as a final zero-leak belt
+                for st in validated:
+                    if st.lane == "cloud":
+                        st.abstract_query = fast_scrub_text(
+                            st.abstract_query, custom_terms=custom_terms
+                        ).sanitized_text
+                return SubtaskPlan(
+                    subtasks=validated,
+                    vault=scrub.vault,
+                    decomposer_engine=f"local-json:{settings.LOCAL_LLM_MODEL}",
+                    entities_redacted=scrub.entities_redacted,
+                )
+        except Exception as exc:
+            logger.debug("LLM JSON decomposer unavailable (%s); using <1ms deterministic DAG.", exc)
+
+    subtasks = _deterministic_decompose(scrub.sanitized_text, raw_prompt)
+    return SubtaskPlan(
+        subtasks=subtasks,
+        vault=scrub.vault,
+        decomposer_engine="deterministic-dag (<1ms)",
+        entities_redacted=scrub.entities_redacted,
+    )
+
+
+async def execute_subtask_dag(
+    raw_prompt: str,
+    local_context: str = "",
+    temperature: float = 0.2,
+    max_tokens: int = 1024,
+    use_llm_decomposer: bool = True,
+    custom_terms: dict[str, str] | list[str] | None = None,
+) -> DagExecutionResult:
+    """Decompose prompt and execute cloud subtasks concurrently + local subtasks behind Semaphore(1)."""
+    swap_before = get_swap_pageouts()
+    max_pressure = get_memory_pressure_level()
+
+    t_dec = time.perf_counter()
+    plan = await decompose_prompt(
+        raw_prompt=raw_prompt,
+        local_context=local_context,
+        use_llm=use_llm_decomposer,
+        custom_terms=custom_terms,
+    )
+    decompose_ms = int(round((time.perf_counter() - t_dec) * 1000))
+    max_pressure = max(max_pressure, get_memory_pressure_level())
+
+    local_tasks = [st for st in plan.subtasks if st.lane == "local"]
+    cloud_tasks = [st for st in plan.subtasks if st.lane == "cloud"]
+    cloud_tokens_sent = sum(estimate_tokens(st.abstract_query) for st in cloud_tasks)
+
+    t_exec = time.perf_counter()
+    outputs: dict[str, str] = {}
+
+    async def _run_cloud_subtask(st: Subtask) -> tuple[str, str]:
+        try:
+            if settings.MULTI_PROVIDER_FANOUT:
+                ans, label, _ = await cloud_client.complete_fanout(
+                    lane="CLOUD_HEAVY",
+                    sanitized_payload=st.abstract_query,
+                    temperature=temperature,
+                    max_tokens=max_tokens,
+                )
+            else:
+                ans, label, _ = await cloud_client.complete_sanitized(
+                    lane="CLOUD_HEAVY",
+                    sanitized_payload=st.abstract_query,
+                    temperature=temperature,
+                    max_tokens=max_tokens,
+                )
+            return st.id, f"**[{st.id} · {label}]**\n{ans}"
+        except CloudWatchdogError as exc:
+            return st.id, f"**[{st.id} · cloud timeout]** {exc}"
+
+    # 1. Fire all cloud subtasks concurrently (network I/O only — near-zero local RAM cost)
+    cloud_futures = [asyncio.create_task(_run_cloud_subtask(st)) for st in cloud_tasks]
+
+    # 2. Execute local subtasks strictly sequentially behind Semaphore(1) + memory pressure gate
+    for st in local_tasks:
+        async with local_inference_slot(f"dag_local_{st.id}"):
+            max_pressure = max(max_pressure, get_memory_pressure_level())
+            ans = await local_client.answer_locally(
+                conversation_messages=[{"role": "user", "content": st.abstract_query}],
+                local_context=local_context,
+                temperature=temperature,
+                max_tokens=min(max_tokens, 384),
+            )
+            outputs[st.id] = f"**[{st.id} · local on-device]**\n{ans}"
+
+    # 3. Await in-flight cloud subtasks
+    if cloud_futures:
+        for st_id, ans in await asyncio.gather(*cloud_futures):
+            outputs[st_id] = ans
+
+    execute_ms = int(round((time.perf_counter() - t_exec) * 1000))
+    max_pressure = max(max_pressure, get_memory_pressure_level())
+
+    # 4. Deterministic <1ms ordered merge + private vault restoration
+    t_merge = time.perf_counter()
+    ordered_sections = [outputs[st.id] for st in plan.subtasks if st.id in outputs]
+    merged = fast_rehydrate_text("\n\n---\n\n".join(ordered_sections), plan.vault)
+    merge_ms = int(round((time.perf_counter() - t_merge) * 1000))
+
+    peak_rss_mb = get_peak_rss_mb()
+    swap_delta = max(0, get_swap_pageouts() - swap_before)
+
+    return DagExecutionResult(
+        final_answer=merged,
+        plan=plan,
+        subtask_outputs=outputs,
+        cloud_tokens_sent=cloud_tokens_sent,
+        local_subtasks_run=len(local_tasks),
+        cloud_subtasks_run=len(cloud_tasks),
+        peak_rss_mb=peak_rss_mb,
+        max_memory_pressure=max_pressure,
+        swap_pageouts_delta=swap_delta,
+        decompose_ms=decompose_ms,
+        execute_ms=execute_ms,
+        merge_ms=merge_ms,
+    )
