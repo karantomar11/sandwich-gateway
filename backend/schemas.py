@@ -91,6 +91,8 @@ class PrivacyInspectorMetadata(BaseModel):
     fallback_triggered: bool = False
     cloud_timeout_error: str | None = None
     bridge_diagnostic: str | None = None
+    peak_rss_mb: float | None = None
+    memory_pressure: int | None = None
     latency_breakdown_ms: LatencyBreakdownMs
 
 

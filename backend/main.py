@@ -7,9 +7,9 @@ import logging
 from contextlib import asynccontextmanager
 from pathlib import Path
 
-from fastapi import FastAPI, File, HTTPException, UploadFile
+from fastapi import FastAPI, File, HTTPException, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import Response
+from fastapi.responses import Response, StreamingResponse
 
 from config import settings
 from engines.chrome_bridge import chrome_bridge
@@ -22,7 +22,7 @@ from engines.voice_client import (
     transcribe_audio_locally,
 )
 from mcp.doc_store import SUPPORTED_EXTENSIONS, doc_store
-from router.sandwich import execute_sandwich_pipeline
+from router.sandwich import execute_sandwich_pipeline, stream_sandwich_pipeline
 from schemas import (
     BridgeJobPayload,
     BridgeResultRequest,
@@ -161,6 +161,26 @@ async def upload_document(file: UploadFile = File(...)) -> UploadResponse:
 async def chat_completions(request: ChatCompletionRequest) -> ChatCompletionResponse:
     """OpenAI-compatible chat completion endpoint backed by the 5-Step Sandwich Air-Gap."""
     return await execute_sandwich_pipeline(request)
+
+
+@app.post("/chat", response_model=ChatCompletionResponse, tags=["openai-proxy"])
+async def chat_alias(request: ChatCompletionRequest) -> ChatCompletionResponse:
+    """Non-streaming chat endpoint alias."""
+    return await execute_sandwich_pipeline(request)
+
+
+@app.post("/chat/stream", tags=["openai-proxy"])
+async def chat_stream(payload: ChatCompletionRequest, request: Request) -> StreamingResponse:
+    """Token-by-token SSE streaming endpoint (`event: stage | token | error | done`)."""
+    return StreamingResponse(
+        stream_sandwich_pipeline(payload, is_disconnected=request.is_disconnected),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache",
+            "X-Accel-Buffering": "no",
+            "Connection": "keep-alive",
+        },
+    )
 
 
 # ---------------------------------------------------------------------------

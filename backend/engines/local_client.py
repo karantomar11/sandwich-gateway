@@ -10,7 +10,7 @@ import math
 import os
 import re
 from pathlib import Path
-from typing import Any
+from typing import Any, AsyncIterator
 
 import httpx
 import numpy as np
@@ -357,6 +357,52 @@ class LocalInferenceClient:
             raise RuntimeError("Local LLM returned empty choices list.")
         content = choices[0].get("message", {}).get("content", "")
         return str(content).strip()
+
+    async def stream_generate(
+        self,
+        messages: list[dict[str, str]],
+        temperature: float = 0.2,
+        max_tokens: int = 1024,
+    ) -> AsyncIterator[str]:
+        """Stream incremental token deltas from LOCAL_LLM_URL (`stream: true`).
+
+        Handles OpenAI/Ollama/llama.cpp/mlx_lm.server SSE framing (including `: ` keepalive
+        comment lines and `data: [DONE]`). Immediately closes the upstream HTTP stream on cancel.
+        """
+        client = self._get_llm_client()
+        body: dict[str, Any] = {
+            "model": settings.LOCAL_LLM_MODEL,
+            "messages": messages,
+            "temperature": temperature,
+            "max_tokens": max_tokens,
+            "frequency_penalty": 0.35,
+            "presence_penalty": 0.2,
+            "stream": True,
+        }
+        if settings.LOCAL_LLM_DISABLE_THINKING:
+            body["think"] = False
+
+        async with client.stream("POST", "/chat/completions", json=body) as resp:
+            resp.raise_for_status()
+            async for raw_line in resp.aiter_lines():
+                line = raw_line.strip()
+                if not line or line.startswith(":"):
+                    continue
+                if not line.startswith("data:"):
+                    continue
+                data_str = line[5:].strip()
+                if data_str == "[DONE]":
+                    break
+                try:
+                    chunk = json.loads(data_str)
+                except json.JSONDecodeError:
+                    continue
+                choices = chunk.get("choices") or []
+                if not choices:
+                    continue
+                delta = choices[0].get("delta", {}).get("content")
+                if delta:
+                    yield str(delta)
 
     # ------------------------------------------------------------------
     # Step 3: Top Bread — Local Scrub & Compress

@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import {
   fetchHealth,
   fetchTelemetry,
-  sendChatCompletion,
+  streamChatCompletion,
   uploadLocalDoc,
 } from "./api";
 import {
@@ -33,8 +33,10 @@ export default function App() {
 
   const [messages, setMessages] = useState<ChatThreadItem[]>([]);
   const [loading, setLoading] = useState(false);
+  const [activeStage, setActiveStage] = useState<{ stage: string; detail?: string } | null>(null);
   const [selectedMessageId, setSelectedMessageId] = useState<string | null>(null);
   const [telemetry, setTelemetry] = useState<TelemetrySnapshot | null>(null);
+  const abortControllerRef = useRef<AbortController | null>(null);
   const [inspectorView, setInspectorView] = useState<InspectorView>("answer");
 
   // Token ledger (live and demo numbers are kept apart) + GPU history
@@ -157,6 +159,14 @@ export default function App() {
     }
   };
 
+  const handleStopGeneration = () => {
+    abortControllerRef.current?.abort();
+    abortControllerRef.current = null;
+    loadingRef.current = false;
+    setLoading(false);
+    setActiveStage(null);
+  };
+
   const handleSendPrompt = async (prompt: string, forceLocalFallback = false) => {
     const userItem: ChatThreadItem = {
       id: `user-${Date.now()}`,
@@ -166,44 +176,112 @@ export default function App() {
     };
     const nextHistory = [...messages, userItem];
     const scope = usageScope;
+    const streamingId = `asst-stream-${Date.now()}`;
+
     setMessages(nextHistory);
     setLoading(true);
+    setActiveStage({ stage: "routing", detail: "Routing request…" });
     loadingRef.current = true;
     gpuPeakRef.current = telemetry?.gpu?.util_pct ?? null;
     if (mockMode) setTelemetry(generateMockTelemetry(true));
 
     try {
-      let response;
       if (mockMode) {
         await new Promise((r) => setTimeout(r, 420));
-        response = buildMockResponse(prompt, docs);
-      } else {
-        const apiMessages = nextHistory.map((m) => ({
-          role: m.role,
-          content: m.content,
-        }));
-        response = await sendChatCompletion(apiMessages, true, forceLocalFallback);
+        const response = buildMockResponse(prompt, docs);
+        const assistantText =
+          response.choices?.[0]?.message?.content || "No response generated.";
+        const assistantItem: ChatThreadItem = {
+          id: response.id || `asst-${Date.now()}`,
+          role: "assistant",
+          content: assistantText,
+          timestamp: new Date().toLocaleTimeString(),
+          inspector: response.privacy_inspector,
+        };
+        setMessages((prev) => [...prev, assistantItem]);
+        setSelectedMessageId(assistantItem.id);
+        const entry = entryFromResponse(prompt, response, gpuPeakRef.current);
+        if (entry) usage.add(scope, entry);
+        demoGpuBusyUntil.current = Date.now() + 2500;
+        return;
       }
 
-      const assistantText =
-        response.choices?.[0]?.message?.content || "No response generated.";
-      const assistantItem: ChatThreadItem = {
-        id: response.id || `asst-${Date.now()}`,
-        role: "assistant",
-        content: assistantText,
-        timestamp: new Date().toLocaleTimeString(),
-        inspector: response.privacy_inspector,
-      };
-      setMessages((prev) => [...prev, assistantItem]);
-      setSelectedMessageId(assistantItem.id);
+      const controller = new AbortController();
+      abortControllerRef.current = controller;
 
-      const entry = entryFromResponse(prompt, response, gpuPeakRef.current);
-      if (entry) usage.add(scope, entry);
-      if (mockMode) demoGpuBusyUntil.current = Date.now() + 2500;
-    } catch (err) {
-      const errMsg = err instanceof Error ? err.message : "Unknown error";
+      // Insert live streaming assistant bubble immediately
       setMessages((prev) => [
         ...prev,
+        {
+          id: streamingId,
+          role: "assistant",
+          content: "",
+          timestamp: new Date().toLocaleTimeString(),
+        },
+      ]);
+
+      const apiMessages = nextHistory.map((m) => ({
+        role: m.role,
+        content: m.content,
+      }));
+
+      const finalResponse = await streamChatCompletion(
+        apiMessages,
+        { useLocalDocs: true, forceLocalFallback, signal: controller.signal },
+        {
+          onStage: (ev) => setActiveStage(ev),
+          onToken: (delta) => {
+            setMessages((prev) =>
+              prev.map((m) =>
+                m.id === streamingId ? { ...m, content: m.content + delta } : m
+              )
+            );
+          },
+          onDone: (resp) => {
+            const finalText = resp.choices?.[0]?.message?.content || "";
+            setMessages((prev) =>
+              prev.map((m) =>
+                m.id === streamingId
+                  ? {
+                      ...m,
+                      id: resp.id || streamingId,
+                      content: finalText || m.content,
+                      inspector: resp.privacy_inspector,
+                    }
+                  : m
+              )
+            );
+            setSelectedMessageId(resp.id || streamingId);
+            const entry = entryFromResponse(prompt, resp, gpuPeakRef.current);
+            if (entry) usage.add(scope, entry);
+          },
+        }
+      );
+
+      if (!finalResponse) {
+        setMessages((prev) =>
+          prev.filter((m) => !(m.id === streamingId && !m.content.trim()))
+        );
+      }
+    } catch (err) {
+      if (err instanceof DOMException && err.name === "AbortError") {
+        setMessages((prev) =>
+          prev.map((m) =>
+            m.id === streamingId
+              ? {
+                  ...m,
+                  content: m.content
+                    ? `${m.content}\n\n_(Stopped)_`
+                    : "_(Generation stopped)_",
+                }
+              : m
+          )
+        );
+        return;
+      }
+      const errMsg = err instanceof Error ? err.message : "Unknown error";
+      setMessages((prev) => [
+        ...prev.filter((m) => !(m.id === streamingId && !m.content.trim())),
         {
           id: `err-${Date.now()}`,
           role: "assistant",
@@ -214,8 +292,10 @@ export default function App() {
         },
       ]);
     } finally {
+      abortControllerRef.current = null;
       loadingRef.current = false;
       setLoading(false);
+      setActiveStage(null);
     }
   };
 
@@ -240,6 +320,7 @@ export default function App() {
           messages={messages}
           docs={docs}
           loading={loading}
+          activeStage={activeStage}
           uploading={uploading}
           selectedMessageId={selectedMessageId}
           onSelectMessage={(id) => {
@@ -247,6 +328,7 @@ export default function App() {
             setInspectorView("answer");
           }}
           onSendPrompt={handleSendPrompt}
+          onStopGeneration={handleStopGeneration}
           onUploadFiles={handleUploadFiles}
         />
         <InspectorPane

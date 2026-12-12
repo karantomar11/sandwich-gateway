@@ -23,8 +23,19 @@ from config import settings
 _RUNTIME_CUSTOM_TERMS: dict[str, str] = {}
 
 
-def set_runtime_custom_terms(terms: dict[str, str] | list[str]) -> dict[str, str]:
-    """Update runtime custom redaction blocklist (e.g. {'VaultMesh-Core': 'PROJECT'})."""
+def _redact_terms_path() -> Path:
+    backend_dir = Path(__file__).resolve().parent.parent
+    path = Path(settings.REDACT_TERMS_FILE or "./redact_terms.json")
+    if not path.is_absolute():
+        path = (backend_dir / path).resolve()
+    return path
+
+
+def set_runtime_custom_terms(
+    terms: dict[str, str] | list[str],
+    persist: bool = True,
+) -> dict[str, str]:
+    """Update runtime custom redaction blocklist (e.g. {'VaultMesh-Core': 'PROJECT'}) and persist to disk."""
     _RUNTIME_CUSTOM_TERMS.clear()
     if isinstance(terms, list):
         for item in terms:
@@ -37,6 +48,15 @@ def set_runtime_custom_terms(terms: dict[str, str] | list[str]) -> dict[str, str
             lbl = re.sub(r"[^A-Z0-9_]", "", str(label or "PROJECT").upper()) or "PROJECT"
             if cleaned:
                 _RUNTIME_CUSTOM_TERMS[cleaned] = lbl
+
+    if persist and settings.REDACT_TERMS_FILE:
+        try:
+            path = _redact_terms_path()
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(json.dumps(_RUNTIME_CUSTOM_TERMS, indent=2), encoding="utf-8")
+        except OSError:
+            pass
+
     return dict(_RUNTIME_CUSTOM_TERMS)
 
 
@@ -317,3 +337,34 @@ def fast_rehydrate_text(generic_text: str, vault: dict[str, str]) -> str:
     for placeholder, original in vault.items():
         restored = restored.replace(placeholder, original)
     return restored
+
+
+class StreamingVaultRestorer:
+    """32-character lookbehind buffer so split placeholders (`[PRO` + `JECT_1]`) restore cleanly."""
+
+    def __init__(self, vault: dict[str, str], lookbehind: int = 32) -> None:
+        self._vault = vault
+        self._lookbehind = max(lookbehind, max((len(k) for k in vault), default=0))
+        self._buffer = ""
+
+    def feed(self, delta: str) -> str:
+        """Accept a streaming token delta and return the safe-to-emit restored prefix."""
+        if not delta:
+            return ""
+        if not self._vault:
+            return delta
+        self._buffer += delta
+        self._buffer = fast_rehydrate_text(self._buffer, self._vault)
+        if len(self._buffer) <= self._lookbehind:
+            return ""
+        emit = self._buffer[: -self._lookbehind]
+        self._buffer = self._buffer[-self._lookbehind :]
+        return emit
+
+    def flush(self) -> str:
+        """Flush and restore any remaining buffered tail at end-of-stream."""
+        if not self._buffer:
+            return ""
+        out = fast_rehydrate_text(self._buffer, self._vault)
+        self._buffer = ""
+        return out

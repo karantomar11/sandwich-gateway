@@ -59,6 +59,106 @@ export async function sendChatCompletion(
   return res.json();
 }
 
+export interface StreamStageEvent {
+  stage: "routing" | "decomposing" | "running_local" | "running_cloud" | "rehydrating" | string;
+  detail?: string;
+}
+
+export interface StreamCallbacks {
+  onStage?: (ev: StreamStageEvent) => void;
+  onToken?: (delta: string) => void;
+  onError?: (err: { error: string; diagnostic?: string }) => void;
+  onDone?: (response: ChatCompletionResponse) => void;
+}
+
+export async function streamChatCompletion(
+  messages: Array<{ role: string; content: string }>,
+  options: {
+    useLocalDocs?: boolean;
+    forceLocalFallback?: boolean;
+    signal?: AbortSignal;
+  },
+  callbacks: StreamCallbacks
+): Promise<ChatCompletionResponse | null> {
+  const res = await fetch(`${API_BASE_URL}/chat/stream`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      model: "vpn-of-intelligence",
+      messages,
+      temperature: 0.2,
+      max_tokens: 1024,
+      use_local_docs: options.useLocalDocs ?? true,
+      force_local_fallback: options.forceLocalFallback ?? false,
+    }),
+    signal: options.signal,
+  });
+
+  if (!res.ok) {
+    const detail = await res.text();
+    throw new Error(detail || `Chat stream failed (${res.status})`);
+  }
+  if (!res.body) {
+    throw new Error("Streaming response body missing");
+  }
+
+  const reader = res.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = "";
+  let finalResponse: ChatCompletionResponse | null = null;
+
+  const dispatchBlock = (rawBlock: string) => {
+    const lines = rawBlock.split(/\r?\n/);
+    let eventName = "message";
+    const dataLines: string[] = [];
+    for (const line of lines) {
+      if (!line || line.startsWith(":")) continue;
+      if (line.startsWith("event:")) {
+        eventName = line.slice(6).trim();
+      } else if (line.startsWith("data:")) {
+        dataLines.push(line.slice(5).trim());
+      }
+    }
+    if (dataLines.length === 0) return;
+    const rawData = dataLines.join("\n");
+    try {
+      const parsed = JSON.parse(rawData);
+      if (eventName === "stage") {
+        callbacks.onStage?.(parsed as StreamStageEvent);
+      } else if (eventName === "token" && typeof parsed.delta === "string") {
+        callbacks.onToken?.(parsed.delta);
+      } else if (eventName === "error") {
+        callbacks.onError?.(parsed);
+      } else if (eventName === "done") {
+        finalResponse = parsed as ChatCompletionResponse;
+        callbacks.onDone?.(finalResponse);
+      }
+    } catch {
+      // Ignore malformed chunk
+    }
+  };
+
+  try {
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      const blocks = buffer.split(/\r?\n\r?\n/);
+      buffer = blocks.pop() ?? "";
+      for (const block of blocks) {
+        if (block.trim()) dispatchBlock(block);
+      }
+    }
+    if (buffer.trim()) {
+      dispatchBlock(buffer);
+    }
+  } finally {
+    reader.releaseLock();
+  }
+
+  return finalResponse;
+}
+
 export interface TranscriptionResult {
   text: string;
   engine: string;

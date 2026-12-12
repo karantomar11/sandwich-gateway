@@ -22,10 +22,12 @@ interface ChatPaneProps {
   messages: ChatThreadItem[];
   docs: UploadedDoc[];
   loading: boolean;
+  activeStage?: { stage: string; detail?: string } | null;
   uploading: boolean;
   selectedMessageId: string | null;
   onSelectMessage: (id: string) => void;
   onSendPrompt: (prompt: string, forceLocalFallback?: boolean) => void;
+  onStopGeneration?: () => void;
   onUploadFiles: (files: FileList) => void;
 }
 
@@ -59,7 +61,16 @@ const DEMO_LABELS: Record<string, string> = {
   ml_arch: "Design a training pipeline",
 };
 
-function MakingSandwich() {
+const STAGE_LABELS: Record<string, string> = {
+  routing: "Routing",
+  decomposing: "Decomposing",
+  running_local: "Local LLM",
+  running_cloud: "Cloud Reasoning",
+  rehydrating: "Re-hydrating",
+};
+
+function MakingSandwich({ activeStage }: { activeStage?: { stage: string; detail?: string } | null }) {
+  const badge = activeStage?.stage ? STAGE_LABELS[activeStage.stage] || activeStage.stage : "Working";
   return (
     <div className="flex items-center gap-3 animate-rise">
       <div className="h-9 w-9 rounded-[11px] bg-lime flex flex-col items-center justify-center gap-[3px]">
@@ -67,8 +78,11 @@ function MakingSandwich() {
         <span className="h-[2.5px] w-3.5 rounded-sm bg-forest animate-stack" style={{ animationDelay: "0.15s" }} />
         <span className="h-[4px] w-5 rounded-sm bg-forest animate-stack" style={{ animationDelay: "0.3s" }} />
       </div>
-      <div className="text-[13px] text-ink-soft">
-        <span className="font-semibold text-ink">Making the sandwich…</span> route, filter, compress
+      <div className="flex items-center gap-2 text-[13px] text-ink-soft">
+        <span className="rounded-full bg-forest text-lime px-2.5 py-0.5 text-[11px] font-semibold">
+          {badge}
+        </span>
+        <span>{activeStage?.detail || "route, filter, compress"}</span>
       </div>
     </div>
   );
@@ -182,10 +196,12 @@ export function ChatPane({
   messages,
   docs,
   loading,
+  activeStage,
   uploading,
   selectedMessageId,
   onSelectMessage,
   onSendPrompt,
+  onStopGeneration,
   onUploadFiles,
 }: ChatPaneProps) {
   const [input, setInput] = useState("");
@@ -668,7 +684,7 @@ export function ChatPane({
           );
         })}
 
-        {loading && <MakingSandwich />}
+        {loading && <MakingSandwich activeStage={activeStage} />}
         <div ref={bottomRef} />
       </div>
 
@@ -762,15 +778,27 @@ export function ChatPane({
             )}
           </button>
 
-          <button
-            type="button"
-            disabled={loading || !input.trim()}
-            onClick={handleSubmit}
-            aria-label="Send message"
-            className="h-12 w-12 shrink-0 rounded-[16px] bg-lime text-forest-deep hover:bg-lime-hover flex items-center justify-center transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
-          >
-            <ArrowUp className="h-5 w-5" strokeWidth={2.5} />
-          </button>
+          {loading && onStopGeneration ? (
+            <button
+              type="button"
+              onClick={onStopGeneration}
+              title="Stop generation immediately"
+              aria-label="Stop generation"
+              className="h-12 w-12 shrink-0 rounded-[16px] bg-forest text-lime hover:opacity-90 flex items-center justify-center transition-colors"
+            >
+              <Square className="h-4 w-4 fill-current" />
+            </button>
+          ) : (
+            <button
+              type="button"
+              disabled={loading || !input.trim()}
+              onClick={handleSubmit}
+              aria-label="Send message"
+              className="h-12 w-12 shrink-0 rounded-[16px] bg-lime text-forest-deep hover:bg-lime-hover flex items-center justify-center transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
+            >
+              <ArrowUp className="h-5 w-5" strokeWidth={2.5} />
+            </button>
+          )}
         </div>
       </div>
     </section>
