@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import gc
 import logging
 import os
 import platform
@@ -52,6 +53,29 @@ def _clean_markdown_for_speech(text: str) -> str:
 # ---------------------------------------------------------------------------
 # Local Speech-to-Text (OpenAI Whisper)
 # ---------------------------------------------------------------------------
+
+
+def _transcribe_with_mlx_whisper(audio_path: str) -> str:
+    """Run OpenAI Whisper natively on Apple Silicon Metal GPU via mlx-whisper."""
+    import mlx_whisper  # type: ignore[import-not-found]
+
+    model_map = {
+        "tiny": "mlx-community/whisper-tiny-mlx",
+        "base": "mlx-community/whisper-base-mlx",
+        "small": "mlx-community/whisper-small-mlx",
+    }
+    repo = model_map.get(settings.WHISPER_MODEL, settings.WHISPER_MODEL)
+    result = mlx_whisper.transcribe(audio_path, path_or_hf_repo=repo)
+    text = str(result.get("text", "")).strip()
+    # Immediately release Metal GPU buffer cache so LLM / TTS get clean unified RAM
+    try:
+        import mlx.core as mx  # type: ignore[import-not-found]
+
+        mx.metal.clear_cache()
+    except Exception:
+        pass
+    gc.collect()
+    return text
 
 
 def _transcribe_with_faster_whisper(audio_path: str) -> str:
@@ -140,7 +164,19 @@ async def transcribe_audio_locally(
         with os.fdopen(tmp_fd, "wb") as f:
             f.write(audio_bytes)
 
-        # 2. faster-whisper (best local CPU/GPU speed + accuracy, serialized by resource guard)
+        # 2. Apple Silicon Metal GPU via mlx-whisper (zero CPU spike, frees Metal cache after turn)
+        if platform.system() == "Darwin" and platform.machine() == "arm64":
+            try:
+                async with local_inference_slot("mlx_whisper_gpu_stt"):
+                    text = await asyncio.to_thread(_transcribe_with_mlx_whisper, tmp_path)
+                ms = int(round((time.perf_counter() - t0) * 1000))
+                return text, f"mlx-whisper-gpu:{settings.WHISPER_MODEL}", ms
+            except ImportError:
+                pass
+            except Exception as exc:
+                logger.warning("mlx-whisper GPU failed (%s); falling back to CPU Whisper.", exc)
+
+        # 3. faster-whisper (best Linux/Windows CPU/CUDA speed + accuracy, serialized by resource guard)
         try:
             async with local_inference_slot("whisper_stt"):
                 text = await asyncio.to_thread(_transcribe_with_faster_whisper, tmp_path)
