@@ -1,8 +1,10 @@
-"""Async cloud client supporting both OpenAI/Gemini APIs and the Zero-API Chrome Bridge."""
+"""Async cloud client supporting single-lane and parallel multi-provider sharded fan-out."""
 
 from __future__ import annotations
 
+import asyncio
 import logging
+import re
 from typing import Literal
 
 import httpx
@@ -25,8 +27,55 @@ class CloudWatchdogError(RuntimeError):
     """Raised when a cloud call times out or fails, triggering local fallback."""
 
 
+def split_prompt_into_shards(sanitized_payload: str, max_shards: int = 3) -> list[str]:
+    """Split a multi-part scrubbed prompt into independent sub-prompts for privacy sharding.
+
+    - If the prompt has numbered items (`1. ... 2. ... 3. ...`), each item becomes a shard
+      carrying only the brief shared context header so NO single provider sees every question.
+    - Otherwise, if there are multiple sentences, splits into balanced sub-queries.
+    - For short atomic prompts, returns the prompt itself so multiple providers can be
+      queried for consensus/ensemble synthesis.
+    """
+    text = sanitized_payload.strip()
+    if max_shards <= 1 or not text:
+        return [text]
+
+    # Try numbered task splitting: "1. ... 2. ... 3. ..."
+    numbered = re.split(r"(?:^|\n|\s)(?=\d+\.\s+)", text)
+    numbered = [part.strip() for part in numbered if part.strip()]
+    if len(numbered) >= 3:
+        # First chunk before "1." is shared context (if it doesn't start with "1.")
+        if not re.match(r"^\d+\.\s+", numbered[0]):
+            header = numbered[0]
+            items = numbered[1:]
+        else:
+            header = ""
+            items = numbered
+
+        if len(items) >= 2:
+            shards: list[str] = []
+            for item in items[:max_shards]:
+                shard = f"{header}\n\nFocus ONLY on this sub-task:\n{item}".strip() if header else item
+                shards.append(shard)
+            return shards
+
+    # Fallback: split by sentences into up to `max_shards` balanced parts if long enough
+    sentences = [s.strip() for s in re.split(r"(?<=[.!?])\s+", text) if s.strip()]
+    if len(sentences) >= 4:
+        chunk_size = max(1, (len(sentences) + max_shards - 1) // max_shards)
+        shards = [
+            " ".join(sentences[i : i + chunk_size]).strip()
+            for i in range(0, len(sentences), chunk_size)
+        ][:max_shards]
+        if len(shards) >= 2:
+            return shards
+
+    # Atomic prompt: send to multiple providers for consensus synthesis
+    return [text]
+
+
 class CloudInferenceClient:
-    """Async client for CLOUD_FAST and CLOUD_HEAVY via API or Zero-API Chrome Bridge."""
+    """Async client for CLOUD_FAST and CLOUD_HEAVY via API, Chrome Bridge, or Multi-Provider Fan-Out."""
 
     def _lane_config(self, lane: CloudLane) -> tuple[str, str, str]:
         if lane == "CLOUD_HEAVY":
@@ -41,19 +90,18 @@ class CloudInferenceClient:
             settings.CLOUD_FAST_API_KEY,
         )
 
-    async def _complete_via_api(
+    async def _call_openai_compat(
         self,
-        lane: CloudLane,
+        base_url: str,
+        model_name: str,
+        api_key: str,
         sanitized_payload: str,
         temperature: float,
         max_tokens: int,
-    ) -> tuple[str, str, str]:
-        """Call OpenAI/Gemini-compatible cloud endpoint under a hard 15s timeout watchdog."""
-        base_url, model_name, api_key = self._lane_config(lane)
-        if not api_key:
-            raise CloudWatchdogError(
-                f"No API key configured for {lane} (set {lane}_API_KEY in .env)."
-            )
+        label_prefix: str,
+    ) -> tuple[str, str]:
+        if not api_key or not base_url or not model_name:
+            raise CloudWatchdogError(f"Missing URL/model/API key for {label_prefix}.")
 
         timeout = httpx.Timeout(settings.CLOUD_TIMEOUT_SECONDS)
         headers = {
@@ -74,7 +122,7 @@ class CloudInferenceClient:
         try:
             async with httpx.AsyncClient(timeout=timeout) as client:
                 resp = await client.post(
-                    f"{base_url}/chat/completions",
+                    f"{base_url.rstrip('/')}/chat/completions",
                     headers=headers,
                     json=body,
                 )
@@ -83,29 +131,48 @@ class CloudInferenceClient:
         except httpx.TimeoutException as exc:
             logger.warning(
                 "Cloud watchdog triggered: %s (%s) exceeded %.1fs timeout.",
-                lane,
+                label_prefix,
                 model_name,
                 settings.CLOUD_TIMEOUT_SECONDS,
             )
             raise CloudWatchdogError(
-                f"Cloud {lane} timed out after {settings.CLOUD_TIMEOUT_SECONDS}s."
+                f"{label_prefix} timed out after {settings.CLOUD_TIMEOUT_SECONDS}s."
             ) from exc
         except httpx.HTTPError as exc:
-            logger.warning("Cloud %s (%s) HTTP error: %s", lane, model_name, exc)
-            raise CloudWatchdogError(f"Cloud {lane} HTTP error: {exc}") from exc
+            logger.warning("%s (%s) HTTP error: %s", label_prefix, model_name, exc)
+            raise CloudWatchdogError(f"{label_prefix} HTTP error: {exc}") from exc
         except Exception as exc:
-            logger.warning("Cloud %s (%s) unexpected error: %s", lane, model_name, exc)
-            raise CloudWatchdogError(f"Cloud {lane} error: {exc}") from exc
+            logger.warning("%s (%s) unexpected error: %s", label_prefix, model_name, exc)
+            raise CloudWatchdogError(f"{label_prefix} error: {exc}") from exc
 
         choices = data.get("choices", [])
         if not choices:
-            raise CloudWatchdogError(f"Cloud {lane} returned empty choices.")
+            raise CloudWatchdogError(f"{label_prefix} returned empty choices.")
 
         content = str(choices[0].get("message", {}).get("content", "")).strip()
         if not content:
-            raise CloudWatchdogError(f"Cloud {lane} returned empty response content.")
+            raise CloudWatchdogError(f"{label_prefix} returned empty response content.")
 
-        return content, f"{lane.lower()}:{model_name}", "api"
+        return content, f"{label_prefix}:{model_name}"
+
+    async def _complete_via_api(
+        self,
+        lane: CloudLane,
+        sanitized_payload: str,
+        temperature: float,
+        max_tokens: int,
+    ) -> tuple[str, str, str]:
+        base_url, model_name, api_key = self._lane_config(lane)
+        content, label = await self._call_openai_compat(
+            base_url=base_url,
+            model_name=model_name,
+            api_key=api_key,
+            sanitized_payload=sanitized_payload,
+            temperature=temperature,
+            max_tokens=max_tokens,
+            label_prefix=lane.lower(),
+        )
+        return content, label, "api"
 
     async def complete_sanitized(
         self,
@@ -114,13 +181,7 @@ class CloudInferenceClient:
         temperature: float = 0.2,
         max_tokens: int = 1024,
     ) -> tuple[str, str, str]:
-        """Send ONLY `sanitized_payload` via Chrome Bridge or Cloud API.
-
-        Returns:
-            (cloud_answer_text, engine_label, transport_used)
-        Raises:
-            CloudWatchdogError: when transport fails/times out and no fallback API key is available.
-        """
+        """Send ONLY `sanitized_payload` via Chrome Bridge or Cloud API."""
         if settings.CLOUD_TRANSPORT == "bridge":
             try:
                 content, label = await chrome_bridge.submit_and_wait(
@@ -152,6 +213,118 @@ class CloudInferenceClient:
             temperature=temperature,
             max_tokens=max_tokens,
         )
+
+    async def complete_fanout(
+        self,
+        lane: CloudLane,
+        sanitized_payload: str,
+        temperature: float = 0.2,
+        max_tokens: int = 1024,
+    ) -> tuple[str, str, str]:
+        """Split `sanitized_payload` into shards and dispatch across multiple providers in parallel.
+
+        - In `bridge` mode: dispatches shards across `BRIDGE_TARGETS` (e.g. gemini, chatgpt, deepseek).
+        - In `api` mode: dispatches across primary lane + secondary/fast API if configured.
+        Returns a combined multi-provider synthesis bundle for local Bottom-Bread merging.
+        """
+        tasks: list[asyncio.Task[tuple[str, str]]] = []
+
+        if settings.CLOUD_TRANSPORT == "bridge":
+            targets = [
+                t.strip().lower()
+                for t in settings.BRIDGE_TARGETS.split(",")
+                if t.strip()
+            ] or [settings.BRIDGE_TARGET]
+            shards = split_prompt_into_shards(sanitized_payload, max_shards=len(targets))
+
+            for idx, target in enumerate(targets):
+                shard_prompt = shards[idx % len(shards)]
+                tasks.append(
+                    asyncio.create_task(
+                        chrome_bridge.submit_and_wait(
+                            sanitized_payload=shard_prompt,
+                            lane=lane,
+                            target=target,
+                            timeout_seconds=settings.BRIDGE_TIMEOUT_SECONDS,
+                        )
+                    )
+                )
+            transport_tag = f"bridge_fanout:{'+'.join(targets)}"
+        else:
+            endpoints: list[tuple[str, str, str, str]] = []
+            u1, m1, k1 = self._lane_config(lane)
+            if u1 and m1 and k1:
+                endpoints.append((u1, m1, k1, lane.lower()))
+            if (
+                settings.CLOUD_SECONDARY_URL
+                and settings.CLOUD_SECONDARY_MODEL
+                and settings.CLOUD_SECONDARY_API_KEY
+            ):
+                endpoints.append(
+                    (
+                        settings.CLOUD_SECONDARY_URL,
+                        settings.CLOUD_SECONDARY_MODEL,
+                        settings.CLOUD_SECONDARY_API_KEY,
+                        "secondary",
+                    )
+                )
+            elif lane == "CLOUD_HEAVY" and settings.CLOUD_FAST_API_KEY and settings.CLOUD_FAST_MODEL != m1:
+                endpoints.append(
+                    (
+                        settings.CLOUD_FAST_URL,
+                        settings.CLOUD_FAST_MODEL,
+                        settings.CLOUD_FAST_API_KEY,
+                        "cloud_fast",
+                    )
+                )
+
+            if not endpoints:
+                raise CloudWatchdogError("No cloud API endpoints configured for fan-out.")
+
+            shards = split_prompt_into_shards(sanitized_payload, max_shards=len(endpoints))
+            for idx, (url, model, key, prefix) in enumerate(endpoints):
+                shard_prompt = shards[idx % len(shards)]
+                tasks.append(
+                    asyncio.create_task(
+                        self._call_openai_compat(
+                            base_url=url,
+                            model_name=model,
+                            api_key=key,
+                            sanitized_payload=shard_prompt,
+                            temperature=temperature,
+                            max_tokens=max_tokens,
+                            label_prefix=prefix,
+                        )
+                    )
+                )
+            transport_tag = f"api_fanout:{len(endpoints)}"
+
+        results = await asyncio.gather(*tasks, return_exceptions=True)
+
+        succeeded: list[tuple[str, str]] = []
+        errors: list[str] = []
+        for res in results:
+            if isinstance(res, Exception):
+                errors.append(str(res))
+            else:
+                succeeded.append(res)
+
+        if not succeeded:
+            raise CloudWatchdogError(
+                f"All fan-out providers failed: {'; '.join(errors[:3])}"
+            )
+
+        if len(succeeded) == 1:
+            content, label = succeeded[0]
+            return content, label, transport_tag
+
+        sections = [
+            f"### Provider {idx} ({label})\n{content}"
+            for idx, (content, label) in enumerate(succeeded, start=1)
+        ]
+        combined = "\n\n---\n\n".join(sections)
+        labels = "+".join(label for _, label in succeeded)
+        return combined, f"fanout[{labels}]", transport_tag
 
 
 cloud_client = CloudInferenceClient()

@@ -19,7 +19,7 @@ const TARGET_DOMAINS = {
 };
 
 let pollTimer = null;
-let isProcessingJob = false;
+const processingTargets = new Set();
 const submittedJobIds = new Set();
 
 async function ensureDefaults() {
@@ -171,31 +171,34 @@ async function executeBridgeJob(job) {
 }
 
 async function pollOnce() {
-  if (isProcessingJob) return;
-
   const { bridgeEnabled = true } = await chrome.storage.local.get(["bridgeEnabled"]);
   if (!bridgeEnabled) return;
 
   try {
-    const res = await fetch(`${GATEWAY_BASE}/bridge/next`, {
-      method: "GET",
-      cache: "no-store",
-    });
-    if (!res.ok) return;
+    // Drain all immediately available jobs for distinct provider tabs in parallel
+    for (let i = 0; i < 4; i++) {
+      const res = await fetch(`${GATEWAY_BASE}/bridge/next`, {
+        method: "GET",
+        cache: "no-store",
+      });
+      if (!res.ok) return;
 
-    const data = await res.json();
-    const hasJob =
-      data &&
-      data.job_id &&
-      (data.status === "job_available" || data.sanitized_payload || data.prompt);
+      const data = await res.json();
+      const hasJob =
+        data &&
+        data.job_id &&
+        (data.status === "job_available" || data.sanitized_payload || data.prompt);
 
-    if (!hasJob) return;
+      if (!hasJob) return;
 
-    isProcessingJob = true;
-    try {
-      await executeBridgeJob(data);
-    } finally {
-      isProcessingJob = false;
+      const target = (data.target || "gemini").toLowerCase();
+      if (processingTargets.has(target)) {
+        // Still dispatch without blocking other providers
+      }
+      processingTargets.add(target);
+      void executeBridgeJob(data).finally(() => {
+        processingTargets.delete(target);
+      });
     }
   } catch (_) {
     // Local backend offline; silently retry on next 500ms tick

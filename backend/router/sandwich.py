@@ -129,19 +129,29 @@ async def execute_sandwich_pipeline(
         scrub_ms = _ms_since(t_scrub)
         cloud_tokens_sent = estimate_tokens(sanitized_payload)
 
-        # Step 4: Blind Cloud Reasoning (API or Zero-API Chrome Bridge)
+        # Step 4: Blind Cloud Reasoning (Single Provider or Multi-Provider Sharded Fan-Out)
         t_cloud = time.perf_counter()
         cloud_answer: str | None = None
         cloud_engine_label = ""
         try:
-            cloud_answer, cloud_engine_label, cloud_transport_used = (
-                await cloud_client.complete_sanitized(
-                    lane=kev_decision.route,
-                    sanitized_payload=sanitized_payload,
-                    temperature=temperature,
-                    max_tokens=max_tokens,
+            if settings.MULTI_PROVIDER_FANOUT:
+                cloud_answer, cloud_engine_label, cloud_transport_used = (
+                    await cloud_client.complete_fanout(
+                        lane=kev_decision.route,
+                        sanitized_payload=sanitized_payload,
+                        temperature=temperature,
+                        max_tokens=max_tokens,
+                    )
                 )
-            )
+            else:
+                cloud_answer, cloud_engine_label, cloud_transport_used = (
+                    await cloud_client.complete_sanitized(
+                        lane=kev_decision.route,
+                        sanitized_payload=sanitized_payload,
+                        temperature=temperature,
+                        max_tokens=max_tokens,
+                    )
+                )
         except CloudWatchdogError as exc:
             logger.warning("Cloud lane failed (%s); falling back to local generation.", exc)
             fallback_triggered = True
@@ -160,11 +170,12 @@ async def execute_sandwich_pipeline(
             rehydrate_ms = _ms_since(t_fallback)
             engine_used = f"local:{settings.LOCAL_LLM_MODEL} (fallback from {kev_decision.route})"
         else:
-            # Step 5: Bottom Bread — Instant <1ms deterministic vault restore;
-            # only spend a second local LLM pass when private local PDF context needs weaving in.
+            # Step 5: Bottom Bread — Instant <1ms vault restore; run local LLM synthesis
+            # when merging multi-provider fan-out replies OR weaving private local PDF context.
             t_rehydrate = time.perf_counter()
             vault_restored = fast_rehydrate_text(cloud_answer, scrub_vault)
-            if settings.SCRUB_MODE == "fast" or not mcp_result.context_text:
+            needs_local_merge = bool(mcp_result.context_text) or cloud_engine_label.startswith("fanout[")
+            if settings.SCRUB_MODE == "fast" or not needs_local_merge:
                 final_answer = vault_restored
                 engine_used = f"{scrub_engine} -> {cloud_engine_label} -> local:fast-vault (<1ms)"
             else:

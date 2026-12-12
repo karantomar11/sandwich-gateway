@@ -58,6 +58,17 @@ class Settings(BaseSettings):
     BRIDGE_TARGET: Literal["gemini", "chatgpt", "claude", "deepseek"] = "gemini"
     BRIDGE_TIMEOUT_SECONDS: float = 90.0
 
+    # Multi-Provider Privacy Sharding & Parallel Fan-Out
+    # Splits complex scrubbed prompts across multiple providers in parallel so NO single
+    # provider sees the full picture, then merges/synthesizes locally on-device.
+    MULTI_PROVIDER_FANOUT: bool = False
+    BRIDGE_TARGETS: str = "gemini,chatgpt,deepseek"
+
+    # Optional secondary cloud API endpoint for API-mode parallel fan-out (e.g. DeepSeek / OpenAI)
+    CLOUD_SECONDARY_URL: str = ""
+    CLOUD_SECONDARY_MODEL: str = ""
+    CLOUD_SECONDARY_API_KEY: str = ""
+
     # Cloud Reasoning Lanes (OpenAI / Gemini OpenAI-compatible endpoints)
     CLOUD_FAST_URL: str = "https://generativelanguage.googleapis.com/v1beta/openai"
     CLOUD_FAST_MODEL: str = "gemini-2.5-flash"
