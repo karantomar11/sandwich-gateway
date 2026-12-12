@@ -59,14 +59,15 @@ _NARRATIVE_MARKERS = re.compile(
     r"\b(?:investor\s+demo|seed\s+budget|board\s+review|moving\s+(?:our\s+|a\s+)?private\s+repo|"
     r"porting\s+\[PROJECT_\d+\]|completely\s+swamped|sign-off|before\s+\[DATE_\d+\]|"
     r"escrow|staff\s+id|deploy\s+token|staging\s+vpc|seed\s+round|fundraising|"
-    r"private\s+repo|secret\s+hygiene|commit(?:ting)?\s+secrets)\b",
+    r"private\s+repo|secret\s+hygiene|commit(?:ting)?\s+secrets|"
+    r"(?:geneva|zurich)\s+(?:compliance\s+)?(?:call|board\s+review)|call-prep(?:\s+checklist)?)\b",
     re.IGNORECASE,
 )
 
 _LOCAL_SUBTASK_HINTS = (
-    "checklist", "email", "follow-up", "summarize", "summary", "migrate",
+    "checklist", "call-prep", "email", "follow-up", "summarize", "summary", "migrate",
     "migration", "secret", "gitignore", "repo", "draft", "bullet", "board",
-    "investor", "budget", "meeting", "notes",
+    "investor", "budget", "meeting", "notes", "compliance call",
 )
 
 _CLOUD_SUBTASK_HINTS = (
@@ -76,6 +77,8 @@ _CLOUD_SUBTASK_HINTS = (
     "raft", "quorum", "wal", "pytorch", "fsdp", "distributed", "failover",
     "split-brain", "legal", "liability", "indemnity", "gdpr", "contract",
     "protocol", "latency", "concurrency", "lock-free", "memory pressure",
+    "arcswap", "ahocorasick", "entitlements", "notarytool", "codesign",
+    "hardened runtime", "finma", "fadp", "systemd", "ebpf",
 )
 
 # Extracts compact hardware/stack context phrases (e.g. "Rust + Tauri v2 + MLX", "8 GB M1")
@@ -192,7 +195,8 @@ def _deterministic_decompose(scrubbed_prompt: str, raw_prompt: str) -> list[Subt
         re.search(r"\[(?:SECRET|REPO_URL|IBAN)_\d+\]", scrubbed_prompt)
     )
     if has_private_narrative and any(
-        w in raw_prompt.lower() for w in ("repo", "migrate", "porting", "secret", "board", "investor", "summary", "checklist")
+        w in raw_prompt.lower()
+        for w in ("repo", "migrate", "porting", "secret", "board", "investor", "summary", "checklist", "call-prep", "compliance call")
     ):
         subtasks.append(
             Subtask(

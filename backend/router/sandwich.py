@@ -53,10 +53,18 @@ def _extract_latest_user_prompt(request: ChatCompletionRequest) -> str:
 
 
 def _has_structured_technical_prompt(text: str) -> bool:
-    """Detect numbered multi-part questions, code blocks, or technical API paths."""
+    """Detect numbered multi-part questions, >=2 inline code/API identifiers, code blocks, or API paths."""
     has_numbered = bool(re.search(r"(?:^|\s)1\.\s+", text) and re.search(r"(?:^|\s)2\.\s+", text))
-    has_code_or_api = "```" in text or "/v1/" in text or "::" in text
+    inline_code_spans = re.findall(r"`[^`\n]+`", text)
+    has_code_or_api = "```" in text or "/v1/" in text or "::" in text or len(inline_code_spans) >= 2
     return has_numbered or has_code_or_api
+
+
+def _should_force_dag_from_local(decision, raw_prompt: str) -> bool:
+    """Never let a LOCAL verdict bypass the Subtask Decomposer on structured technical mixed prompts."""
+    if not settings.USE_SUBTASK_DECOMPOSER or decision.route != "LOCAL_ONLY":
+        return False
+    return _has_structured_technical_prompt(raw_prompt)
 
 
 async def execute_sandwich_pipeline(
@@ -96,6 +104,13 @@ async def execute_sandwich_pipeline(
         raw_prompt=raw_user_prompt,
         local_context=mcp_result.context_text,
     )
+    if _should_force_dag_from_local(kev_decision, raw_user_prompt):
+        kev_decision = kev_decision.model_copy(
+            update={
+                "route": "CLOUD_HEAVY",
+                "reason": f"{kev_decision.reason} [DAG gate: structured technical prompt escalated for decomposition]",
+            }
+        )
     kev_ms = _ms_since(t_kev)
 
     scrub_ms = 0
@@ -387,6 +402,13 @@ async def stream_sandwich_pipeline(
             raw_prompt=raw_user_prompt,
             local_context=mcp_result.context_text,
         )
+        if _should_force_dag_from_local(kev_decision, raw_user_prompt):
+            kev_decision = kev_decision.model_copy(
+                update={
+                    "route": "CLOUD_HEAVY",
+                    "reason": f"{kev_decision.reason} [DAG gate: structured technical prompt escalated for decomposition]",
+                }
+            )
         kev_ms = _ms_since(t_kev)
         if await _aborted():
             return

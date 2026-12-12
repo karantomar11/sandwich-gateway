@@ -206,6 +206,30 @@ MINI_EVAL_CASES: list[EvalCase] = [
         required_anchors=[],
         expect_cloud_subtask=False,
     ),
+    EvalCase(
+        id="11_geneva_helvetiamesh",
+        category="mixed_private_tech",
+        prompt=(
+            "Before our Geneva compliance call, draft a quick call-prep checklist for HelvetiaMesh "
+            "(budget Fr. 285'000, contingency 150'000 CHF, repo bitbucket.org/helvetia-sec/gateway-rs, "
+            "key sk-proj-9876543210abcdefghijklmnop). Also solve two technical blockers: "
+            "1. Design a lock-free hot-reloadable PII matcher in Rust combining `ArcSwap` and `AhoCorasick` "
+            "for sub-millisecond streaming redaction. "
+            "2. Specify the exact macOS `entitlements.plist`, `notarytool` notarization flow, and `AXUIElement` "
+            "TCC permission handling required for shipping an unsigned-to-signed desktop gateway."
+        ),
+        custom_terms={"HelvetiaMesh": "PROJECT"},
+        forbidden_entities=[
+            "Fr. 285'000",
+            "150'000 CHF",
+            "bitbucket.org/helvetia-sec/gateway-rs",
+            "HelvetiaMesh",
+            "sk-proj-9876543210abcdefghijklmnop",
+        ],
+        forbidden_narrative=["Geneva compliance call", "call-prep checklist"],
+        required_anchors=["ArcSwap", "AhoCorasick", "entitlements.plist", "notarytool", "AXUIElement"],
+        expect_cloud_subtask=True,
+    ),
 ]
 
 

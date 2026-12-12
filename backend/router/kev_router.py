@@ -195,22 +195,35 @@ _HEAVY_ESCALATION_SIGNALS = (
     "synchronous_commit", "active-active", "distributed training", "pytorch",
     "fsdp", "indemnity", "gdpr", "liability", "msa", "architect",
     "architecture", "tail-latency", "fencing", "zero-downtime", "redis streams",
+    "tokio", "axum", "tauri", "notarytool", "entitlements", "axuielement",
+    "arcswap", "ahocorasick", "mlx", "finma", "fadp", "systemd",
+    "codesign", "hardened runtime", "lock-free", "ebpf", "app sandbox",
 )
 
 
 def _apply_heavy_guardrail(decision: KevDecision, raw_prompt: str) -> KevDecision:
-    """Prevent tiny local routers from misrouting clearly heavy multi-step prompts to LOCAL_ONLY."""
+    """Prevent tiny local routers from misrouting structured/technical prompts to LOCAL_ONLY."""
     if decision.route != "LOCAL_ONLY":
         return decision
     lower = raw_prompt.lower()
     hits = [sig for sig in _HEAVY_ESCALATION_SIGNALS if sig in lower]
-    if len(hits) >= 2 and len(raw_prompt.split()) >= 40:
+    inline_code_spans = re.findall(r"`[^`\n]+`", raw_prompt)
+    has_numbered = bool(re.search(r"(?:^|\s)1\.\s+", raw_prompt) and re.search(r"(?:^|\s)2\.\s+", raw_prompt))
+    has_code_tokens = "```" in raw_prompt or "::" in raw_prompt or "/v1/" in raw_prompt
+
+    should_escalate = (
+        (len(hits) >= 2 and len(raw_prompt.split()) >= 30)
+        or (has_numbered and (len(hits) >= 1 or len(inline_code_spans) >= 2 or has_code_tokens))
+        or (len(inline_code_spans) >= 2 and len(hits) >= 1)
+    )
+    if should_escalate:
+        tag_list = ", ".join(hits[:3]) if hits else f"{len(inline_code_spans)} code spans"
         return KevDecision(
             route="CLOUD_HEAVY",
             has_pii=decision.has_pii,
             pii_entities=decision.pii_entities,
-            reason=f"{decision.reason} [Escalated to CLOUD_HEAVY: multi-domain heavy reasoning ({', '.join(hits[:3])})]",
-            confidence=max(decision.confidence, 0.85),
+            reason=f"{decision.reason} [Escalated to CLOUD_HEAVY: structured technical prompt ({tag_list})]",
+            confidence=max(decision.confidence, 0.88),
         )
     return decision
 
