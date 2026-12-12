@@ -121,6 +121,24 @@ function stripMarkdownForBrowserSpeech(text: string): string {
     .trim();
 }
 
+function splitSpeechChunks(text: string, maxChars = 190): string[] {
+  const clean = stripMarkdownForBrowserSpeech(text);
+  if (!clean) return [];
+  const sentences = clean.split(/(?<=[.!?])\s+/).filter(Boolean);
+  const chunks: string[] = [];
+  let current = "";
+  for (const s of sentences) {
+    if (current && current.length + s.length + 1 > maxChars) {
+      chunks.push(current.trim());
+      current = s;
+    } else {
+      current = current ? `${current} ${s}` : s;
+    }
+  }
+  if (current.trim()) chunks.push(current.trim());
+  return chunks.slice(0, 12);
+}
+
 function pickBestNaturalBrowserVoice(): SpeechSynthesisVoice | null {
   if (typeof window === "undefined" || !("speechSynthesis" in window)) return null;
   const voices = window.speechSynthesis.getVoices();
@@ -170,6 +188,7 @@ export function ChatPane({
   const baseInputRef = useRef<string>("");
   const whisperAvailableRef = useRef<boolean>(true);
   const audioPlayerRef = useRef<HTMLAudioElement | null>(null);
+  const speechSessionRef = useRef<number>(0);
   const lastAutoSpokenIdRef = useRef<string | null>(null);
   const bottomRef = useRef<HTMLDivElement | null>(null);
 
@@ -201,6 +220,7 @@ export function ChatPane({
   }, []);
 
   const stopSpeaking = useCallback(() => {
+    speechSessionRef.current += 1;
     if (audioPlayerRef.current) {
       audioPlayerRef.current.pause();
       audioPlayerRef.current = null;
@@ -253,37 +273,62 @@ export function ChatPane({
         return;
       }
       stopSpeaking();
+      const sessionId = speechSessionRef.current;
+      const chunks = splitSpeechChunks(text, 190);
+      if (chunks.length === 0) return;
+
       setLoadingAudioId(msgId);
 
-      // Create Audio element synchronously inside click gesture to satisfy Chrome autoplay policy
-      const audio = new Audio();
-      audioPlayerRef.current = audio;
-
-      // 1. Try 100% local backend TTS (/v1/audio/speech -> Kokoro-82M / Piper / OS say)
+      // Chunked local TTS: synthesize short 1-2 sentence chunks with 4.5s timeout on chunk 1
+      // and prefetch chunk i+1 while chunk i plays so audio starts in <1s instead of hanging!
       try {
-        const audioBlob = await synthesizeLocalSpeech(text, 15000);
-        const url = URL.createObjectURL(audioBlob);
-        audio.src = url;
-        audio.onended = () => {
-          URL.revokeObjectURL(url);
+        let nextPromise: Promise<Blob> | null = synthesizeLocalSpeech(chunks[0], 4500);
+
+        for (let i = 0; i < chunks.length; i++) {
+          if (speechSessionRef.current !== sessionId) return;
+          const blob = await nextPromise!;
+          if (speechSessionRef.current !== sessionId) return;
+
+          // Prefetch next chunk in background while current chunk plays
+          nextPromise =
+            i + 1 < chunks.length ? synthesizeLocalSpeech(chunks[i + 1], 8000) : null;
+
+          const url = URL.createObjectURL(blob);
+          const audio = new Audio(url);
+          audioPlayerRef.current = audio;
+          setLoadingAudioId(null);
+          setSpeakingMessageId(msgId);
+
+          await new Promise<void>((resolve, reject) => {
+            audio.onended = () => {
+              URL.revokeObjectURL(url);
+              resolve();
+            };
+            audio.onerror = () => {
+              URL.revokeObjectURL(url);
+              reject(new Error("Audio playback error"));
+            };
+            audio.play().catch((err) => {
+              URL.revokeObjectURL(url);
+              reject(err);
+            });
+          });
+        }
+
+        if (speechSessionRef.current === sessionId) {
+          audioPlayerRef.current = null;
           setSpeakingMessageId(null);
-          audioPlayerRef.current = null;
-        };
-        audio.onerror = () => {
-          URL.revokeObjectURL(url);
-          audioPlayerRef.current = null;
-          speakWithBrowserFallback(msgId, text);
-        };
-        await audio.play();
-        setLoadingAudioId(null);
-        setSpeakingMessageId(msgId);
+          setLoadingAudioId(null);
+        }
         return;
       } catch {
         audioPlayerRef.current = null;
       }
 
-      // 2. Seamless natural browser voice fallback (Google US English / Samantha / Ava)
-      speakWithBrowserFallback(msgId, text);
+      // Instant fallback to natural browser voice if backend TTS is slow/unavailable
+      if (speechSessionRef.current === sessionId) {
+        speakWithBrowserFallback(msgId, text);
+      }
     },
     [loadingAudioId, speakingMessageId, speakWithBrowserFallback, stopSpeaking]
   );
