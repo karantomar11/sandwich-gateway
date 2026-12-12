@@ -105,8 +105,11 @@ def _transcribe_with_faster_whisper(audio_path: str) -> str:
 
     segments, _info = _FASTER_WHISPER_MODEL.transcribe(
         audio_path,
+        language="en",
         vad_filter=True,
-        beam_size=2,
+        beam_size=1,
+        best_of=1,
+        condition_on_previous_text=False,
     )
     return " ".join(seg.text.strip() for seg in segments if seg.text.strip()).strip()
 
