@@ -160,7 +160,6 @@ export function ChatPane({
   const [recordSeconds, setRecordSeconds] = useState(0);
   const [voiceNote, setVoiceNote] = useState<string | null>(null);
   const [autoSpeak, setAutoSpeak] = useState(false);
-  const [useLocalWhisper, setUseLocalWhisper] = useState(false);
   const [speakingMessageId, setSpeakingMessageId] = useState<string | null>(null);
   const [loadingAudioId, setLoadingAudioId] = useState<string | null>(null);
 
@@ -374,12 +373,12 @@ export function ChatPane({
       return;
     }
 
-    // Instant Antigravity-style live streaming dictation (default) when Local Whisper toggle is OFF
+    // Instant Antigravity-style live streaming dictation (zero wait, zero duplication)
     const win = window as unknown as {
       SpeechRecognition?: new () => SpeechRecognitionLike;
       webkitSpeechRecognition?: new () => SpeechRecognitionLike;
     };
-    if (!useLocalWhisper && (win.SpeechRecognition || win.webkitSpeechRecognition)) {
+    if (win.SpeechRecognition || win.webkitSpeechRecognition) {
       startBrowserSpeechFallback();
       return;
     }
@@ -594,38 +593,24 @@ export function ChatPane({
             ))}
           </div>
 
-          <div className="flex items-center gap-1.5 shrink-0">
-            <button
-              type="button"
-              onClick={() => setUseLocalWhisper((v) => !v)}
-              title="Toggle between instant live dictation and 100% offline local Whisper"
-              className={`pill shrink-0 transition-colors ${
-                useLocalWhisper ? "bg-forest text-lime border-forest" : "hover:bg-mist"
-              }`}
-            >
-              <Mic className="h-3.5 w-3.5" />
-              <span>{useLocalWhisper ? "Whisper Local" : "Live Mic"}</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => {
-                if (autoSpeak) stopSpeaking();
-                setAutoSpeak((v) => !v);
-              }}
-              title="Automatically speak new replies using local audio"
-              className={`pill shrink-0 transition-colors ${
-                autoSpeak ? "bg-forest text-lime border-forest" : "hover:bg-mist"
-              }`}
-            >
-              {autoSpeak ? (
-                <Volume2 className="h-3.5 w-3.5" />
-              ) : (
-                <VolumeX className="h-3.5 w-3.5 text-ink-soft" />
-              )}
-              <span>{autoSpeak ? "Voice Reply ON" : "Voice Reply"}</span>
-            </button>
-          </div>
+          <button
+            type="button"
+            onClick={() => {
+              if (autoSpeak) stopSpeaking();
+              setAutoSpeak((v) => !v);
+            }}
+            title="Automatically speak new replies using local audio"
+            className={`pill shrink-0 transition-colors ${
+              autoSpeak ? "bg-forest text-lime border-forest" : "hover:bg-mist"
+            }`}
+          >
+            {autoSpeak ? (
+              <Volume2 className="h-3.5 w-3.5" />
+            ) : (
+              <VolumeX className="h-3.5 w-3.5 text-ink-soft" />
+            )}
+            <span>{autoSpeak ? "Voice Reply ON" : "Voice Reply"}</span>
+          </button>
         </div>
 
         {voiceNote && (
