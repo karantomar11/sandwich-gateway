@@ -31,7 +31,7 @@ from router.decomposer import (
     execute_subtask_dag,
     format_subtask_heading,
 )
-from router.kev_router import evaluate_route
+from router.kev_router import evaluate_route, select_local_tier
 from schemas import (
     ChatCompletionChoice,
     ChatCompletionRequest,
@@ -134,20 +134,29 @@ async def execute_sandwich_pipeline(
     # Step 3, 4, 5: Air-Gap Execution
     # ------------------------------------------------------------------
     if kev_decision.route == "LOCAL_ONLY":
-        sanitized_payload = "ZERO EGRESS — PROCESSED 100% ON AMD SILICON"
+        sanitized_payload = "ZERO EGRESS — PROCESSED 100% ON DEVICE"
         t_local = time.perf_counter()
-        # Keep local answers crisp (prevents small 4B models from rambling/looping to 1024 tokens)
-        local_max_tokens = min(max_tokens, 384 if is_cpu_under_pressure() else 512)
-        async with local_inference_slot("local_answer"):
+        local_tier, _ = select_local_tier(
+            raw_user_prompt,
+            memory_pressure=get_memory_pressure_level(),
+        )
+        _, active_local_model, tier_tag = local_client.resolve_local_model(local_tier)
+        # Keep local answers crisp (prevents small models from rambling/looping)
+        local_max_tokens = min(
+            max_tokens,
+            384 if is_cpu_under_pressure() else (768 if local_tier == "reason" else 512),
+        )
+        async with local_inference_slot(f"local_answer_{local_tier}"):
             final_answer = await local_client.answer_locally(
                 conversation_messages=conversation_dicts,
                 local_context=mcp_result.context_text,
                 temperature=temperature,
                 max_tokens=local_max_tokens,
+                local_tier=local_tier,
             )
         rehydrate_ms = _ms_since(t_local)
         cloud_tokens_sent = 0
-        engine_used = f"local:{settings.LOCAL_LLM_MODEL}"
+        engine_used = f"{tier_tag}:{active_local_model}"
         cloud_transport_used = "local_only"
     elif settings.USE_SUBTASK_DECOMPOSER and kev_decision.route == "CLOUD_HEAVY":
         dag_res = await execute_subtask_dag(
@@ -437,9 +446,23 @@ async def stream_sandwich_pipeline(
         # --------------------------------------------------------------
         if kev_decision.route == "LOCAL_ONLY":
             sanitized_payload = "ZERO EGRESS — PROCESSED 100% ON DEVICE"
-            yield _format_sse("stage", {"stage": "running_local", "detail": f"Streaming locally ({settings.LOCAL_LLM_MODEL})…"})
+            local_tier, tier_reason = select_local_tier(
+                raw_user_prompt,
+                memory_pressure=get_memory_pressure_level(),
+            )
+            _, active_local_model, tier_tag = local_client.resolve_local_model(local_tier)
+            short_model = active_local_model.split("/")[-1]
+            stage_detail = (
+                f"Waking local reasoner ({short_model})…"
+                if local_tier == "reason"
+                else f"Streaming locally ({short_model})…"
+            )
+            yield _format_sse("stage", {"stage": "running_local", "detail": stage_detail})
             t_local = time.perf_counter()
-            local_max_tokens = min(max_tokens, 384 if is_cpu_under_pressure() else 512)
+            local_max_tokens = min(
+                max_tokens,
+                384 if is_cpu_under_pressure() else (768 if local_tier == "reason" else 512),
+            )
             sys_content = LOCAL_ANSWER_SYSTEM_PROMPT
             if mcp_result.context_text:
                 sys_content += f"\n\nPRIVATE LOCAL CONTEXT (ON-DEVICE ONLY):\n{mcp_result.context_text}"
@@ -448,11 +471,12 @@ async def stream_sandwich_pipeline(
             ]
 
             try:
-                async with local_inference_slot("local_stream"):
+                async with local_inference_slot(f"local_stream_{local_tier}"):
                     async for delta in local_client.stream_generate(
                         messages=llm_messages,
                         temperature=temperature,
                         max_tokens=local_max_tokens,
+                        local_tier=local_tier,
                     ):
                         if await _aborted():
                             return
@@ -465,6 +489,7 @@ async def stream_sandwich_pipeline(
                     local_context=mcp_result.context_text,
                     temperature=temperature,
                     max_tokens=local_max_tokens,
+                    local_tier=local_tier,
                 )
                 emitted_parts.append(fallback_text)
                 for chunk in _iter_readable_chunks(fallback_text):
@@ -474,7 +499,7 @@ async def stream_sandwich_pipeline(
 
             rehydrate_ms = _ms_since(t_local)
             cloud_tokens_sent = 0
-            engine_used = f"local:{settings.LOCAL_LLM_MODEL}"
+            engine_used = f"{tier_tag}:{active_local_model}"
             cloud_transport_used = "local_only"
 
         # --------------------------------------------------------------
@@ -809,16 +834,23 @@ async def stream_sandwich_pipeline(
                     yield _format_sse("token", {"delta": timeout_msg})
                 else:
                     cloud_transport_used = "local_fallback"
-                    yield _format_sse("stage", {"stage": "running_local", "detail": "Falling back to local model…"})
+                    fb_tier, _ = select_local_tier(
+                        raw_user_prompt,
+                        force_reason=(kev_decision.route == "CLOUD_HEAVY"),
+                        memory_pressure=get_memory_pressure_level(),
+                    )
+                    _, fb_model, fb_tag = local_client.resolve_local_model(fb_tier)
+                    yield _format_sse("stage", {"stage": "running_local", "detail": f"Falling back to {fb_model.split('/')[-1]}…"})
                     t_fb = time.perf_counter()
                     fb_text = await local_client.answer_locally(
                         conversation_messages=conversation_dicts,
                         local_context=mcp_result.context_text,
                         temperature=temperature,
                         max_tokens=min(max_tokens, 512) if is_cpu_under_pressure() else max_tokens,
+                        local_tier=fb_tier,
                     )
                     rehydrate_ms = _ms_since(t_fb)
-                    engine_used = f"local:{settings.LOCAL_LLM_MODEL} (fallback from {kev_decision.route})"
+                    engine_used = f"{fb_tag}:{fb_model} (fallback from {kev_decision.route})"
                     emitted_parts.append(fb_text)
                     for chunk in _iter_readable_chunks(fb_text):
                         if await _aborted():

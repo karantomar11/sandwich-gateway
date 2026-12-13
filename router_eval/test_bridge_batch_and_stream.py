@@ -45,6 +45,7 @@ from engines.chrome_bridge import ChromeBridgeQueue, chrome_bridge  # noqa: E402
 from engines.local_client import local_client  # noqa: E402
 import router.sandwich as sandwich_mod  # noqa: E402
 from router.decomposer import Subtask, SubtaskPlan, build_batched_cloud_prompt  # noqa: E402
+from router.kev_router import select_local_tier  # noqa: E402
 from schemas import ChatCompletionRequest, ChatMessage, KevDecision  # noqa: E402
 
 
@@ -348,10 +349,42 @@ console.log('KATEX_CLEAN_OK:', JSON.stringify(cleaned));
     assert "KATEX_CLEAN_OK:" in res.stdout
 
 
+def test_design_b_dual_model_mlx_wakeup() -> None:
+    """Verify Kev keeps summaries/emails on fast 1.7B and wakes 4B reasoner only for hard local tasks."""
+    orig_fast = settings.LOCAL_FAST_MODEL
+    orig_reason = settings.LOCAL_REASON_MODEL
+    try:
+        settings.LOCAL_FAST_MODEL = "mlx-community/Qwen3-1.7B-4bit"
+        settings.LOCAL_REASON_MODEL = "mlx-community/Qwen3-4B-4bit"
+
+        # 1. Routine summary / email stays on fast 1.7B
+        tier, _ = select_local_tier("Summarize these meeting notes into 3 bullet points.", memory_pressure=1)
+        assert tier == "fast", f"Expected fast for summary, got {tier}"
+        _, model, tag = local_client.resolve_local_model(tier)
+        assert model == "mlx-community/Qwen3-1.7B-4bit" and tag == "local-fast"
+
+        tier, _ = select_local_tier("Draft a short follow-up email to the team.", memory_pressure=1)
+        assert tier == "fast", f"Expected fast for email, got {tier}"
+
+        # 2. Local coding / debugging wakes up 4B reasoner
+        tier, _ = select_local_tier("Debug this async race condition in `tokio::sync::Mutex` and refactor it.", memory_pressure=1)
+        assert tier == "reason", f"Expected reason for debugging, got {tier}"
+        _, model, tag = local_client.resolve_local_model(tier)
+        assert model == "mlx-community/Qwen3-4B-4bit" and tag == "local-reason"
+
+        # 3. macOS memory pressure CRITICAL (4) refuses to wake 4B and stays safely on 1.7B
+        tier, _ = select_local_tier("Debug this async race condition and refactor it.", memory_pressure=4)
+        assert tier == "fast", f"Expected fast under CRITICAL memory pressure, got {tier}"
+    finally:
+        settings.LOCAL_FAST_MODEL = orig_fast
+        settings.LOCAL_REASON_MODEL = orig_reason
+
+
 async def main() -> None:
     await test_per_tab_fifo_mutex()
     await test_3c_1l_batched_stream_ordered_and_clean()
     test_extension_js_syntax_and_katex_strip()
+    test_design_b_dual_model_mlx_wakeup()
     print("ALL_BRIDGE_BATCH_STREAM_TESTS_PASSED")
 
 

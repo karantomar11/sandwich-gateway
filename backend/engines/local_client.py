@@ -10,7 +10,7 @@ import math
 import os
 import re
 from pathlib import Path
-from typing import Any, AsyncIterator
+from typing import Any, AsyncIterator, Literal
 
 import httpx
 import numpy as np
@@ -174,6 +174,7 @@ class LocalInferenceClient:
 
     def __init__(self) -> None:
         self._llm_client: httpx.AsyncClient | None = None
+        self._reason_client: httpx.AsyncClient | None = None
         self._embed_client: httpx.AsyncClient | None = None
 
     def _get_llm_client(self) -> httpx.AsyncClient:
@@ -184,6 +185,31 @@ class LocalInferenceClient:
                 headers={"Authorization": f"Bearer {settings.LOCAL_LLM_API_KEY}"},
             )
         return self._llm_client
+
+    def _get_reason_client(self) -> httpx.AsyncClient:
+        reason_url = (settings.LOCAL_REASON_URL or "").strip()
+        if not reason_url or reason_url.rstrip("/") == settings.LOCAL_LLM_URL.rstrip("/"):
+            return self._get_llm_client()
+        if self._reason_client is None or self._reason_client.is_closed:
+            self._reason_client = httpx.AsyncClient(
+                base_url=reason_url.rstrip("/"),
+                timeout=settings.LOCAL_TIMEOUT_SECONDS,
+                headers={"Authorization": f"Bearer {settings.LOCAL_LLM_API_KEY}"},
+            )
+        return self._reason_client
+
+    def resolve_local_model(self, local_tier: Literal["fast", "reason"] = "fast") -> tuple[httpx.AsyncClient, str, str]:
+        """Resolve `(http_client, model_name, tier_tag)` for Design B dual-model MLX hybrid.
+
+        - `fast`: always-hot lightweight model (e.g. `mlx-community/Qwen3-1.7B-4bit`).
+        - `reason`: heavier local reasoning model woken on demand by Kev
+          (e.g. `mlx-community/Qwen3-4B-4bit`). Falls back cleanly to `fast` if unset.
+        """
+        fast_model = (settings.LOCAL_FAST_MODEL or settings.LOCAL_LLM_MODEL).strip()
+        reason_model = (settings.LOCAL_REASON_MODEL or "").strip()
+        if local_tier == "reason" and reason_model:
+            return self._get_reason_client(), reason_model, "local-reason"
+        return self._get_llm_client(), fast_model, "local-fast"
 
     def _get_embed_client(self) -> httpx.AsyncClient:
         if self._embed_client is None or self._embed_client.is_closed:
@@ -198,6 +224,8 @@ class LocalInferenceClient:
         """Close underlying async HTTP connection pools cleanly."""
         if self._llm_client and not self._llm_client.is_closed:
             await self._llm_client.aclose()
+        if self._reason_client and not self._reason_client.is_closed:
+            await self._reason_client.aclose()
         if self._embed_client and not self._embed_client.is_closed:
             await self._embed_client.aclose()
 
@@ -331,11 +359,12 @@ class LocalInferenceClient:
         temperature: float = 0.2,
         max_tokens: int = 1024,
         json_mode: bool = False,
+        local_tier: Literal["fast", "reason"] = "fast",
     ) -> str:
-        """Send an async chat completion request to LOCAL_LLM_URL."""
-        client = self._get_llm_client()
+        """Send an async chat completion request to the fast or reason local MLX model."""
+        client, model_name, _ = self.resolve_local_model(local_tier)
         body: dict[str, Any] = {
-            "model": settings.LOCAL_LLM_MODEL,
+            "model": model_name,
             "messages": messages,
             "temperature": temperature,
             "max_tokens": max_tokens,
@@ -343,8 +372,8 @@ class LocalInferenceClient:
             "presence_penalty": 0.2,
             "stream": False,
         }
-        # Thinking models can spend all of max_tokens reasoning and return empty content.
-        if settings.LOCAL_REASONING_EFFORT:
+        # Thinking models can spend all of max_tokens reasoning on fast/JSON tasks.
+        if local_tier == "fast" and settings.LOCAL_REASONING_EFFORT:
             body["reasoning_effort"] = settings.LOCAL_REASONING_EFFORT
         if json_mode:
             body["response_format"] = {"type": "json_object"}
@@ -356,22 +385,25 @@ class LocalInferenceClient:
         if not choices:
             raise RuntimeError("Local LLM returned empty choices list.")
         content = choices[0].get("message", {}).get("content", "")
-        return str(content).strip()
+        # Strip <think>...</think> blocks if a reasoning model emits them inline
+        cleaned = re.sub(r"<think>[\s\S]*?</think>", "", str(content), flags=re.IGNORECASE).strip()
+        return cleaned or str(content).strip()
 
     async def stream_generate(
         self,
         messages: list[dict[str, str]],
         temperature: float = 0.2,
         max_tokens: int = 1024,
+        local_tier: Literal["fast", "reason"] = "fast",
     ) -> AsyncIterator[str]:
         """Stream incremental token deltas from LOCAL_LLM_URL (`stream: true`).
 
-        Handles OpenAI/Ollama/llama.cpp/mlx_lm.server SSE framing (including `: ` keepalive
+        Handles OpenAI/mlx_lm.server/llama.cpp/Ollama SSE framing (including `: ` keepalive
         comment lines and `data: [DONE]`). Immediately closes the upstream HTTP stream on cancel.
         """
-        client = self._get_llm_client()
+        client, model_name, _ = self.resolve_local_model(local_tier)
         body: dict[str, Any] = {
-            "model": settings.LOCAL_LLM_MODEL,
+            "model": model_name,
             "messages": messages,
             "temperature": temperature,
             "max_tokens": max_tokens,
@@ -379,7 +411,7 @@ class LocalInferenceClient:
             "presence_penalty": 0.2,
             "stream": True,
         }
-        if settings.LOCAL_LLM_DISABLE_THINKING:
+        if local_tier == "fast" and getattr(settings, "LOCAL_LLM_DISABLE_THINKING", True):
             body["think"] = False
 
         async with client.stream("POST", "/chat/completions", json=body) as resp:
@@ -465,8 +497,9 @@ class LocalInferenceClient:
         local_context: str = "",
         temperature: float = 0.2,
         max_tokens: int = 1024,
+        local_tier: Literal["fast", "reason"] = "fast",
     ) -> str:
-        """Answer directly on LOCAL_LLM_URL using private local MCP context."""
+        """Answer directly on LOCAL_LLM_URL (fast or woken reason model) using local MCP context."""
         system_content = LOCAL_ANSWER_SYSTEM_PROMPT
         if local_context:
             system_content += f"\n\nPRIVATE LOCAL CONTEXT (ON-DEVICE ONLY):\n{local_context}"
@@ -481,13 +514,14 @@ class LocalInferenceClient:
                 messages=messages,
                 temperature=temperature,
                 max_tokens=max_tokens,
+                local_tier=local_tier,
             )
         except Exception as exc:
             logger.error("LOCAL_LLM_URL (%s) unreachable during local answer: %s", settings.LOCAL_LLM_URL, exc)
             return (
                 "[Local Gateway Offline Fallback] Your request was kept 100% on-device and never "
                 "sent to the cloud, but LOCAL_LLM_URL is currently unreachable. "
-                f"Start your local Gemma 4B server at {settings.LOCAL_LLM_URL} and retry."
+                f"Start your local MLX server (`./start_mlx.sh`) at {settings.LOCAL_LLM_URL} and retry."
             )
 
     # ------------------------------------------------------------------

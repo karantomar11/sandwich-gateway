@@ -19,12 +19,19 @@ class Settings(BaseSettings):
     PORT: int = 8000
     LOG_LEVEL: str = "INFO"
 
-    # Local LLM (Gemma 4B via llama.cpp / vLLM / Ollama OpenAI-compatible server)
+    # Local LLM (Apple MLX `mlx_lm.server`, llama.cpp, or Ollama OpenAI-compatible server)
     LOCAL_LLM_URL: str = "http://127.0.0.1:8080/v1"
-    LOCAL_LLM_MODEL: str = "gemma-3-4b-it"
+    LOCAL_LLM_MODEL: str = "mlx-community/Qwen3-1.7B-4bit"
     LOCAL_LLM_API_KEY: str = "local"
     LOCAL_TIMEOUT_SECONDS: float = 60.0
     LOCAL_REASONING_EFFORT: str = "none"  # empty = do not send the field
+    LOCAL_LLM_DISABLE_THINKING: bool = True
+
+    # Dual-Model Local Hybrid (Design B: fast model always hot + heavy reasoner woken by Kev)
+    # Leave LOCAL_REASON_URL empty to let a single `mlx_lm.server` dynamically swap models on Metal.
+    LOCAL_FAST_MODEL: str = ""
+    LOCAL_REASON_MODEL: str = ""
+    LOCAL_REASON_URL: str = ""
 
     # Optional zero-bloat alesha-pro/llm.asm binary hook (~14KB pure x86-64 NASM ELF, Linux only)
     USE_LLM_ASM: bool = False

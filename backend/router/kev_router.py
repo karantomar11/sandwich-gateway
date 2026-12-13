@@ -269,3 +269,69 @@ async def evaluate_route(raw_prompt: str, local_context: str = "") -> KevDecisio
 
     # 3. Last-resort deterministic heuristic so demo never crashes
     return _heuristic_route(raw_prompt, local_context)
+
+
+_LOCAL_FAST_ONLY_MARKERS = (
+    "summarize", "summary", "tldr", "tl;dr", "bullet points",
+    "draft an email", "write an email", "follow-up email", "reply to",
+    "slack message", "slack update", "rewrite", "rephrase", "shorten",
+    "make this shorter", "proofread", "fix grammar", "checklist",
+    "translate", "format as", "list the",
+)
+
+_LOCAL_REASON_MARKERS = (
+    "debug", "fix this bug", "stack trace", "traceback", "refactor",
+    "implement", "write a function", "write code", "algorithm", "optimize",
+    "time complexity", "big-o", "sql query", "regex", "race condition",
+    "deadlock", "memory leak", "concurrency", "async", "type error",
+    "prove", "proof", "derive", "calculate", "step by step", "trade-off",
+    "tradeoff", "compare", "analyze", "audit", "security review",
+    "vulnerability", "legal risk", "clause", "contract", "explain why",
+    "root cause", "architecture", "design a",
+)
+
+
+def select_local_tier(
+    raw_prompt: str,
+    *,
+    force_reason: bool = False,
+    memory_pressure: int = 1,
+) -> tuple[str, str]:
+    """Design B Dual-Model MLX Wake-Up Gate: choose `'fast'` vs `'reason'` local model.
+
+    - Returns `(tier, reason_label)` where `tier` is `"fast"` or `"reason"`.
+    - Keeps routine local tasks (summaries, emails, Slack, rewrites, checklists) on the
+      always-hot fast model (`LOCAL_FAST_MODEL`, e.g. `Qwen3-1.7B-4bit`, ~50 tok/s).
+    - Wakes up `LOCAL_REASON_MODEL` (e.g. `Qwen3-4B-4bit`, ~22 tok/s) ONLY for heavy
+      local coding/debugging/analysis/math or when `force_reason=True`, unless macOS
+      memory pressure is CRITICAL (4).
+    """
+    reason_model = (settings.LOCAL_REASON_MODEL or "").strip()
+    if not reason_model:
+        return "fast", "single local model configured"
+
+    if memory_pressure >= 4:
+        return "fast", "macOS memory pressure CRITICAL — staying on fast model"
+
+    if force_reason:
+        return "reason", "heavy local reasoning requested (woke reasoner)"
+
+    lower = raw_prompt.lower()
+    has_code_block = "```" in raw_prompt or bool(re.search(r"`[^`\n]+`", raw_prompt))
+    reason_hits = [m for m in _LOCAL_REASON_MARKERS if m in lower]
+    fast_hits = [m for m in _LOCAL_FAST_ONLY_MARKERS if m in lower]
+
+    # Pure routine summary/email/rewrite with no code or heavy reasoning -> fast
+    if fast_hits and not reason_hits and not has_code_block:
+        return "fast", f"routine local task ({fast_hits[0]})"
+
+    # Coding, debugging, math, or deep local analysis -> wake up LOCAL_REASON_MODEL
+    if has_code_block or len(reason_hits) >= 1:
+        tag = reason_hits[0] if reason_hits else "code snippet"
+        return "reason", f"local reasoning/coding ({tag}) — woke reasoner"
+
+    # Long dense local prompt (>60 words) -> wake up reasoner
+    if len(raw_prompt.split()) >= 60:
+        return "reason", "long multi-part local prompt — woke reasoner"
+
+    return "fast", "quick on-device task"
