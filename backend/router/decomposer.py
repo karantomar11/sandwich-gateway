@@ -67,7 +67,7 @@ _NARRATIVE_MARKERS = re.compile(
 _LOCAL_SUBTASK_HINTS = (
     "checklist", "call-prep", "email", "follow-up", "summarize", "summary", "migrate",
     "migration", "secret", "gitignore", "repo", "draft", "bullet", "board",
-    "investor", "budget", "meeting", "notes", "compliance call",
+    "investor", "budget", "meeting", "notes", "compliance call", "slack", "slack message",
 )
 
 _CLOUD_SUBTASK_HINTS = (
@@ -79,6 +79,9 @@ _CLOUD_SUBTASK_HINTS = (
     "protocol", "latency", "concurrency", "lock-free", "memory pressure",
     "arcswap", "ahocorasick", "entitlements", "notarytool", "codesign",
     "hardened runtime", "finma", "fadp", "systemd", "ebpf",
+    "tla+", "hotstuff", "byzantine", "zero-knowledge", "bft", "fastapi",
+    "cryptographic", "state machine", "consensus", "invariants", "liveness",
+    "session keys", "throughput", "trade-off",
 )
 
 # Extracts compact hardware/stack context phrases (e.g. "Rust + Tauri v2 + MLX", "8 GB M1")
@@ -209,15 +212,15 @@ def _deterministic_decompose(scrubbed_prompt: str, raw_prompt: str) -> list[Subt
             )
         )
 
-    # Split numbered sections: "1. ... 2. ... 3. ..."
-    parts = re.split(r"(?:^|\n|\s)(?=\d+\.\s+)", scrubbed_prompt)
+    # Split numbered sections: "1. ... 2. ... 3. ..." OR "(1) ... (2) ... (3) ..."
+    parts = re.split(r"(?:^|\n|\s)(?=(?:\d+\.\s+|\(\d+\)\s+))", scrubbed_prompt)
     parts = [p.strip() for p in parts if p.strip()]
-    numbered_items = [p for p in parts if re.match(r"^\d+\.\s+", p)]
+    numbered_items = [p for p in parts if re.match(r"^(?:\d+\.\s+|\(\d+\)\s+)", p)]
 
     if len(numbered_items) >= 2:
         max_items = MAX_LEAF_SUBTASKS - len(subtasks)
         for idx, item in enumerate(numbered_items[:max_items], start=1):
-            clean_item = re.sub(r"^\d+\.\s+", "", item).strip()
+            clean_item = re.sub(r"^(?:\d+\.\s+|\(\d+\)\s+)", "", item).strip()
             lane = _classify_subtask_lane(clean_item)
             if lane == "cloud":
                 sterile = _strip_narrative_clauses(clean_item) or clean_item
@@ -239,11 +242,32 @@ def _deterministic_decompose(scrubbed_prompt: str, raw_prompt: str) -> list[Subt
     return subtasks[:MAX_LEAF_SUBTASKS]
 
 
+def _normalize_subtask_lane(raw_lane: Any, query: str) -> SubtaskLane:
+    """Normalize LLM lane strings and enforce heuristic promotion for heavy technical subtasks."""
+    val = str(raw_lane or "").strip().lower()
+    if val in ("cloud", "cloud_fast", "cloud_heavy", "remote", "external", "api"):
+        lane: SubtaskLane = "cloud"
+    elif val in ("local", "local_only", "on_device", "device"):
+        lane = "local"
+    else:
+        lane = _classify_subtask_lane(query)
+
+    # Prevent a tiny 1.5B planner from downgrading clearly heavy engineering/proof/legal subtasks to local
+    if lane == "local" and _classify_subtask_lane(query) == "cloud":
+        lower = query.lower()
+        cloud_hits = sum(1 for h in _CLOUD_SUBTASK_HINTS if h in lower)
+        local_hits = sum(1 for h in _LOCAL_SUBTASK_HINTS if h in lower)
+        if cloud_hits >= 2 and local_hits == 0:
+            lane = "cloud"
+    return lane
+
+
 def _validate_llm_subtasks(
     parsed: dict[str, Any] | None,
     required_anchors: list[str],
+    parent_route: str = "CLOUD_HEAVY",
 ) -> list[Subtask] | None:
-    """Validate constrained JSON output from local LLM decomposer; reject leaks or dropped anchors."""
+    """Validate constrained JSON output from local LLM decomposer; enforce CLOUD_HEAVY contract."""
     if not parsed or not isinstance(parsed.get("subtasks"), list):
         return None
 
@@ -251,12 +275,10 @@ def _validate_llm_subtasks(
     for idx, raw in enumerate(parsed["subtasks"][:MAX_LEAF_SUBTASKS], start=1):
         if not isinstance(raw, dict):
             continue
-        lane = str(raw.get("lane", "local")).strip().lower()
-        if lane not in ("local", "cloud"):
-            lane = "local"
         query = str(raw.get("abstract_query", "")).strip()
         if not query:
             continue
+        lane = _normalize_subtask_lane(raw.get("lane"), query)
         # Reject if cloud subtask leaked personal narrative markers
         if lane == "cloud" and _NARRATIVE_MARKERS.search(query):
             return None
@@ -266,7 +288,7 @@ def _validate_llm_subtasks(
         validated.append(
             Subtask(
                 id=str(raw.get("id") or f"t{idx}"),
-                lane=lane,  # type: ignore[arg-type]
+                lane=lane,
                 abstract_query=query,
                 depends_on=[str(d) for d in deps],
             )
@@ -275,8 +297,17 @@ def _validate_llm_subtasks(
     if not validated:
         return None
 
+    # Router -> DAG Escalation Contract: if top-level router classified CLOUD_HEAVY,
+    # never accept a 0-cloud (0C / NL) plan from a tiny 1.5B planner.
+    cloud_subtasks = [st for st in validated if st.lane == "cloud"]
+    if parent_route == "CLOUD_HEAVY" and not cloud_subtasks:
+        logger.info(
+            "LLM decomposer returned 0 cloud subtasks for CLOUD_HEAVY prompt; falling back to deterministic DAG."
+        )
+        return None
+
     # Ensure technical anchors survived into the decomposed cloud subtasks
-    cloud_blob = " ".join(st.abstract_query for st in validated if st.lane == "cloud")
+    cloud_blob = " ".join(st.abstract_query for st in cloud_subtasks)
     if cloud_blob and required_anchors:
         missing = [a for a in required_anchors if a not in cloud_blob]
         if len(missing) > max(1, len(required_anchors) // 3):
@@ -291,6 +322,7 @@ async def decompose_prompt(
     local_context: str = "",
     use_llm: bool = True,
     custom_terms: dict[str, str] | list[str] | None = None,
+    parent_route: str = "CLOUD_HEAVY",
 ) -> SubtaskPlan:
     """Decompose a complex prompt into depth-1 local/cloud subtasks with strict privacy isolation."""
     scrub = fast_scrub_text(
@@ -313,7 +345,7 @@ async def decompose_prompt(
                     json_mode=True,
                 )
             parsed = parse_llm_json(raw_json)
-            validated = _validate_llm_subtasks(parsed, anchors)
+            validated = _validate_llm_subtasks(parsed, anchors, parent_route=parent_route)
             if validated:
                 # Re-scrub every cloud subtask as a final zero-leak belt
                 for st in validated:

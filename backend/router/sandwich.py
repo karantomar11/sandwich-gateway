@@ -424,6 +424,7 @@ async def stream_sandwich_pipeline(
         sanitized_payload = ""
         engine_used = f"local:{settings.LOCAL_LLM_MODEL}"
         cloud_transport_used = "local_only"
+        active_vault: dict[str, str] = {}
         emitted_parts: list[str] = []
 
         # --------------------------------------------------------------
@@ -481,7 +482,9 @@ async def stream_sandwich_pipeline(
                 raw_prompt=raw_user_prompt,
                 local_context=mcp_result.context_text,
                 use_llm=True,
+                parent_route=kev_decision.route,
             )
+            active_vault = plan.vault
             scrub_ms = _ms_since(t_dec)
             if await _aborted():
                 return
@@ -555,8 +558,9 @@ async def stream_sandwich_pipeline(
                         temperature=temperature,
                         max_tokens=min(max_tokens, 384),
                     )
-                    emitted_parts.append(ans)
-                    yield _format_sse("token", {"delta": ans})
+                    restored_ans = fast_rehydrate_text(ans, plan.vault)
+                    emitted_parts.append(restored_ans)
+                    yield _format_sse("token", {"delta": restored_ans})
                 emitted_parts.append("\n\n---\n\n")
                 yield _format_sse("token", {"delta": "\n\n---\n\n"})
 
@@ -746,6 +750,10 @@ async def stream_sandwich_pipeline(
                 rehydrate_ms = _ms_since(t_rehyd)
 
         final_answer = "".join(emitted_parts).strip()
+        if active_vault:
+            t_final_vault = time.perf_counter()
+            final_answer = fast_rehydrate_text(final_answer, active_vault)
+            rehydrate_ms += _ms_since(t_final_vault)
         total_ms = _ms_since(t_total)
         if local_tokens_processed > 0:
             token_reduction_pct = round(
