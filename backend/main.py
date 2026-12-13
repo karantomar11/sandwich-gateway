@@ -24,6 +24,7 @@ from engines.voice_client import (
 from mcp.doc_store import SUPPORTED_EXTENSIONS, doc_store
 from router.sandwich import execute_sandwich_pipeline, stream_sandwich_pipeline
 from schemas import (
+    BridgeChunkRequest,
     BridgeJobPayload,
     BridgeResultRequest,
     BridgeResultResponse,
@@ -201,6 +202,19 @@ async def bridge_next_job() -> BridgeJobPayload:
         sanitized_payload=job.sanitized_payload,
         status="job_available",
     )
+
+
+@app.post("/bridge/chunk", response_model=BridgeResultResponse, tags=["chrome-bridge"])
+async def bridge_submit_chunk(payload: BridgeChunkRequest) -> BridgeResultResponse:
+    """Called by the Chrome Extension worker to stream incremental text deltas live."""
+    accepted = chrome_bridge.push_chunk(
+        job_id=payload.job_id,
+        delta=payload.delta,
+        provider=payload.provider,
+    )
+    if not accepted:
+        return BridgeResultResponse(status="ignored", job_id=payload.job_id)
+    return BridgeResultResponse(status="accepted", job_id=payload.job_id)
 
 
 @app.post("/bridge/result", response_model=BridgeResultResponse, tags=["chrome-bridge"])

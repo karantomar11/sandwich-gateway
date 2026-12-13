@@ -25,7 +25,12 @@ from engines.resource_guard import (
     local_inference_slot,
 )
 from mcp.tools import select_and_run_mcp_tools
-from router.decomposer import decompose_prompt, execute_subtask_dag
+from router.decomposer import (
+    build_batched_cloud_prompt,
+    decompose_prompt,
+    execute_subtask_dag,
+    format_subtask_heading,
+)
 from router.kev_router import evaluate_route
 from schemas import (
     ChatCompletionChoice,
@@ -473,7 +478,7 @@ async def stream_sandwich_pipeline(
             cloud_transport_used = "local_only"
 
         # --------------------------------------------------------------
-        # Lane B: Depth-1 Subtask DAG (stream local subtask live while cloud runs)
+        # Lane B: Depth-1 Subtask DAG (1 batched cloud stream + ordered assembly)
         # --------------------------------------------------------------
         elif settings.USE_SUBTASK_DECOMPOSER and kev_decision.route == "CLOUD_HEAVY":
             yield _format_sse("stage", {"stage": "decomposing", "detail": "Decomposing into local & sterile cloud subtasks…"})
@@ -491,43 +496,51 @@ async def stream_sandwich_pipeline(
 
             local_tasks = [st for st in plan.subtasks if st.lane == "local"]
             cloud_tasks = [st for st in plan.subtasks if st.lane == "cloud"]
-            cloud_tokens_sent = sum(estimate_tokens(st.abstract_query) for st in cloud_tasks)
+            order_map = {st.id: idx for idx, st in enumerate(plan.subtasks, start=1)}
+
+            # Partition local tasks into leading (before first cloud task) vs trailing (after)
+            # so final output always renders in strict logical order (e.g. t1 -> t2 -> t3 -> t4).
+            first_cloud_idx = next(
+                (i for i, st in enumerate(plan.subtasks) if st.lane == "cloud"),
+                len(plan.subtasks),
+            )
+            leading_local = [
+                st for st in plan.subtasks[:first_cloud_idx] if st.lane == "local"
+            ]
+            trailing_local = [
+                st for st in plan.subtasks[first_cloud_idx:] if st.lane == "local"
+            ]
+
+            batched_cloud_prompt = build_batched_cloud_prompt(cloud_tasks)
+            cloud_tokens_sent = estimate_tokens(batched_cloud_prompt) if cloud_tasks else 0
             sanitized_payload = (
-                "\n\n".join(f"[{st.id}] {st.abstract_query}" for st in cloud_tasks)
+                batched_cloud_prompt
                 or "ZERO EGRESS — ALL SUBTASKS KEPT LOCAL"
             )
 
-            t_cloud = time.perf_counter()
-
-            async def _run_cloud_st(st):
-                if settings.MULTI_PROVIDER_FANOUT:
-                    ans, label, _ = await cloud_client.complete_fanout(
-                        lane="CLOUD_HEAVY",
-                        sanitized_payload=st.abstract_query,
+            async def _run_local_subtask_bg(st):
+                async with local_inference_slot(f"dag_bg_{st.id}"):
+                    ans = await local_client.answer_locally(
+                        conversation_messages=[{"role": "user", "content": st.abstract_query}],
+                        local_context=mcp_result.context_text,
                         temperature=temperature,
-                        max_tokens=max_tokens,
+                        max_tokens=min(max_tokens, 384),
                     )
-                else:
-                    ans, label, _ = await cloud_client.complete_sanitized(
-                        lane="CLOUD_HEAVY",
-                        sanitized_payload=st.abstract_query,
-                        temperature=temperature,
-                        max_tokens=max_tokens,
-                    )
-                return st.id, label, ans
+                return fast_rehydrate_text(ans.strip(), plan.vault)
 
-            cloud_futures = [asyncio.create_task(_run_cloud_st(st)) for st in cloud_tasks]
+            emitted_any_section = False
 
-            # Stream local subtasks token-by-token right away while cloud runs in parallel
-            for st in local_tasks:
+            # 1. Stream any leading local subtasks (e.g. t0 checklist) first
+            for st in leading_local:
                 if await _aborted():
-                    for fut in cloud_futures:
-                        fut.cancel()
                     return
-                yield _format_sse("stage", {"stage": "running_local", "detail": f"Streaming local subtask {st.id}…"})
-                header = f"**[{st.id} · local on-device]**\n"
-                emitted_parts.append(header)
-                yield _format_sse("token", {"delta": header})
+                yield _format_sse("stage", {"stage": "running_local", "detail": f"Streaming local section ({st.id})…"})
+                sep = "\n\n---\n\n" if emitted_any_section else ""
+                heading = f"{sep}{format_subtask_heading(st, order_map[st.id])}\n\n"
+                emitted_parts.append(heading)
+                yield _format_sse("token", {"delta": heading})
+                emitted_any_section = True
+
                 restorer = StreamingVaultRestorer(plan.vault, lookbehind=32)
                 try:
                     async with local_inference_slot(f"dag_stream_{st.id}"):
@@ -540,8 +553,6 @@ async def stream_sandwich_pipeline(
                             max_tokens=min(max_tokens, 384),
                         ):
                             if await _aborted():
-                                for fut in cloud_futures:
-                                    fut.cancel()
                                 return
                             safe_delta = restorer.feed(delta)
                             if safe_delta:
@@ -558,53 +569,116 @@ async def stream_sandwich_pipeline(
                         temperature=temperature,
                         max_tokens=min(max_tokens, 384),
                     )
-                    restored_ans = fast_rehydrate_text(ans, plan.vault)
+                    restored_ans = fast_rehydrate_text(ans.strip(), plan.vault)
                     emitted_parts.append(restored_ans)
                     yield _format_sse("token", {"delta": restored_ans})
-                emitted_parts.append("\n\n---\n\n")
-                yield _format_sse("token", {"delta": "\n\n---\n\n"})
 
-            # Await cloud subtasks and stream through 32-char lookbehind vault restorer
-            if cloud_futures:
-                yield _format_sse("stage", {"stage": "running_cloud", "detail": f"Waiting for {len(cloud_futures)} sterile cloud subtask(s)…"})
-                cloud_results = await asyncio.gather(*cloud_futures, return_exceptions=True)
-                cloud_ms = _ms_since(t_cloud)
+            # 2. Launch trailing local subtasks in background so they overlap with cloud network I/O
+            trailing_futures: list[tuple[object, asyncio.Task[str]]] = [
+                (st, asyncio.create_task(_run_local_subtask_bg(st)))
+                for st in trailing_local
+            ]
 
-                yield _format_sse("stage", {"stage": "rehydrating", "detail": "Re-hydrating vaulted secrets locally (<1ms)…"})
-                t_rehyd = time.perf_counter()
-                for idx, res in enumerate(cloud_results):
-                    if await _aborted():
-                        return
-                    if isinstance(res, Exception):
-                        err_msg = str(res)
-                        fallback_triggered = True
-                        cloud_timeout_error = err_msg
-                        bridge_diagnostic = getattr(res, "diagnostic", "cloud_timeout")
-                        err_block = f"**[cloud subtask {idx + 1} timed out]** {err_msg}\n\n"
-                        emitted_parts.append(err_block)
-                        yield _format_sse("error", {"error": err_msg, "diagnostic": bridge_diagnostic})
-                        yield _format_sse("token", {"delta": err_block})
-                        continue
-                    st_id, label, ans = res
-                    header = f"**[{st_id} · {label}]**\n"
-                    emitted_parts.append(header)
-                    yield _format_sse("token", {"delta": header})
-                    restorer = StreamingVaultRestorer(plan.vault, lookbehind=32)
-                    for raw_chunk in _iter_readable_chunks(ans):
-                        if await _aborted():
-                            return
-                        safe_chunk = restorer.feed(raw_chunk)
-                        if safe_chunk:
-                            emitted_parts.append(safe_chunk)
-                            yield _format_sse("token", {"delta": safe_chunk})
-                        await asyncio.sleep(0)
+            # 3. Stream ONE batched cloud job token-by-token through StreamingVaultRestorer
+            if cloud_tasks:
+                yield _format_sse(
+                    "stage",
+                    {
+                        "stage": "running_cloud",
+                        "detail": f"Streaming {len(cloud_tasks)} batched cloud part(s)…",
+                    },
+                )
+                t_cloud = time.perf_counter()
+                stream_replacements = {
+                    **plan.vault,
+                    **{f"[{st.id}]": f"Part {order_map[st.id]}" for st in cloud_tasks},
+                }
+                restorer = StreamingVaultRestorer(stream_replacements, lookbehind=32)
+                rehyd_accum = 0.0
+
+                try:
+                    if emitted_any_section:
+                        emitted_parts.append("\n\n---\n\n")
+                        yield _format_sse("token", {"delta": "\n\n---\n\n"})
+                    if len(cloud_tasks) == 1:
+                        single_heading = f"{format_subtask_heading(cloud_tasks[0], order_map[cloud_tasks[0].id])}\n\n"
+                        emitted_parts.append(single_heading)
+                        yield _format_sse("token", {"delta": single_heading})
+                    emitted_any_section = True
+
+                    if settings.MULTI_PROVIDER_FANOUT:
+                        ans, _, _ = await cloud_client.complete_fanout(
+                            lane="CLOUD_HEAVY",
+                            sanitized_payload=batched_cloud_prompt,
+                            temperature=temperature,
+                            max_tokens=max_tokens,
+                        )
+                        for raw_chunk in _iter_readable_chunks(ans):
+                            if await _aborted():
+                                for _, fut in trailing_futures:
+                                    fut.cancel()
+                                return
+                            t_r = time.perf_counter()
+                            safe_chunk = restorer.feed(raw_chunk)
+                            rehyd_accum += time.perf_counter() - t_r
+                            if safe_chunk:
+                                emitted_parts.append(safe_chunk)
+                                yield _format_sse("token", {"delta": safe_chunk})
+                            await asyncio.sleep(0)
+                    else:
+                        async for raw_delta, _, _ in cloud_client.stream_sanitized(
+                            lane="CLOUD_HEAVY",
+                            sanitized_payload=batched_cloud_prompt,
+                            temperature=temperature,
+                            max_tokens=max_tokens,
+                        ):
+                            if await _aborted():
+                                for _, fut in trailing_futures:
+                                    fut.cancel()
+                                return
+                            t_r = time.perf_counter()
+                            safe_chunk = restorer.feed(raw_delta)
+                            rehyd_accum += time.perf_counter() - t_r
+                            if safe_chunk:
+                                emitted_parts.append(safe_chunk)
+                                yield _format_sse("token", {"delta": safe_chunk})
+
+                    t_r = time.perf_counter()
                     tail = restorer.flush()
+                    rehyd_accum += time.perf_counter() - t_r
                     if tail:
                         emitted_parts.append(tail)
                         yield _format_sse("token", {"delta": tail})
-                    emitted_parts.append("\n\n")
-                    yield _format_sse("token", {"delta": "\n\n"})
-                rehydrate_ms = _ms_since(t_rehyd)
+                except CloudWatchdogError as exc:
+                    err_msg = str(exc)
+                    fallback_triggered = True
+                    cloud_timeout_error = err_msg
+                    bridge_diagnostic = exc.diagnostic
+                    err_block = f"**Cloud request timed out:** {err_msg}\n\n"
+                    emitted_parts.append(err_block)
+                    yield _format_sse("error", {"error": err_msg, "diagnostic": bridge_diagnostic})
+                    yield _format_sse("token", {"delta": err_block})
+
+                cloud_ms = _ms_since(t_cloud)
+                rehydrate_ms = int(round(rehyd_accum * 1000))
+
+            # 4. Emit trailing local subtasks (e.g. t4) in strict logical order after cloud parts
+            for st, fut in trailing_futures:
+                if await _aborted():
+                    fut.cancel()
+                    return
+                ans = await fut
+                sep = "\n\n---\n\n" if emitted_any_section else ""
+                heading = f"{sep}{format_subtask_heading(st, order_map[st.id])}\n\n"
+                emitted_parts.append(heading)
+                yield _format_sse("token", {"delta": heading})
+                emitted_any_section = True
+                for chunk in _iter_readable_chunks(ans):
+                    if await _aborted():
+                        return
+                    emitted_parts.append(chunk)
+                    yield _format_sse("token", {"delta": chunk})
+                    await asyncio.sleep(0)
 
             cloud_transport_used = f"dag:{len(cloud_tasks)}cloud+{len(local_tasks)}local"
             subtask_split = f"{len(cloud_tasks)}C / {len(local_tasks)}L"
@@ -647,8 +721,45 @@ async def stream_sandwich_pipeline(
             t_cloud = time.perf_counter()
             cloud_answer: str | None = None
             cloud_engine_label = ""
+            has_pdf_context = bool(mcp_result.chunks)
+            can_stream_bridge_live = (
+                settings.CLOUD_TRANSPORT == "bridge"
+                and not settings.MULTI_PROVIDER_FANOUT
+                and (settings.SCRUB_MODE == "fast" or not has_pdf_context)
+            )
+            streamed_live_cloud = False
+
             try:
-                if settings.MULTI_PROVIDER_FANOUT:
+                if can_stream_bridge_live:
+                    restorer = StreamingVaultRestorer(scrub_vault, lookbehind=32)
+                    rehyd_accum = 0.0
+                    async for raw_delta, label, transport_used in cloud_client.stream_sanitized(
+                        lane=kev_decision.route,
+                        sanitized_payload=sanitized_payload,
+                        temperature=temperature,
+                        max_tokens=max_tokens,
+                    ):
+                        if await _aborted():
+                            return
+                        streamed_live_cloud = True
+                        cloud_engine_label = label
+                        cloud_transport_used = transport_used
+                        t_r = time.perf_counter()
+                        safe_chunk = restorer.feed(raw_delta)
+                        rehyd_accum += time.perf_counter() - t_r
+                        if safe_chunk:
+                            emitted_parts.append(safe_chunk)
+                            yield _format_sse("token", {"delta": safe_chunk})
+                    t_r = time.perf_counter()
+                    tail = restorer.flush()
+                    rehyd_accum += time.perf_counter() - t_r
+                    if tail:
+                        emitted_parts.append(tail)
+                        yield _format_sse("token", {"delta": tail})
+                    rehydrate_ms = int(round(rehyd_accum * 1000))
+                    engine_used = f"{scrub_engine} -> {cloud_engine_label} -> local:fast-vault (<1ms)"
+                    cloud_answer = "".join(emitted_parts)
+                elif settings.MULTI_PROVIDER_FANOUT:
                     cloud_answer, cloud_engine_label, cloud_transport_used = (
                         await cloud_client.complete_fanout(
                             lane=kev_decision.route,
@@ -675,7 +786,9 @@ async def stream_sandwich_pipeline(
             if await _aborted():
                 return
 
-            if fallback_triggered or cloud_answer is None:
+            if streamed_live_cloud and not fallback_triggered:
+                pass
+            elif fallback_triggered or cloud_answer is None:
                 if kev_decision.route == "CLOUD_HEAVY" and not request.force_local_fallback:
                     rehydrate_ms = 0
                     engine_used = f"timeout:{kev_decision.route}"

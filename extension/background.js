@@ -20,7 +20,37 @@ const TARGET_DOMAINS = {
 
 let pollTimer = null;
 const processingTargets = new Set();
+const targetQueues = new Map();
 const submittedJobIds = new Set();
+
+function enqueueForTarget(target, fn) {
+  const prev = targetQueues.get(target) || Promise.resolve();
+  const next = prev.catch(() => {}).then(fn);
+  targetQueues.set(target, next);
+  next.finally(() => {
+    if (targetQueues.get(target) === next) {
+      targetQueues.delete(target);
+    }
+  });
+  return next;
+}
+
+async function postBridgeChunk(jobId, delta, provider) {
+  if (!jobId || !delta || submittedJobIds.has(jobId)) return;
+  try {
+    await fetch(`${GATEWAY_BASE}/bridge/chunk`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        job_id: jobId,
+        delta,
+        provider: provider || null,
+      }),
+    });
+  } catch (_) {
+    // Best-effort live chunk push; final /bridge/result reconciles any dropped delta
+  }
+}
 
 async function ensureDefaults() {
   const stored = await chrome.storage.local.get(["bridgeEnabled"]);
@@ -192,12 +222,14 @@ async function pollOnce() {
       if (!hasJob) return;
 
       const target = (data.target || "gemini").toLowerCase();
-      if (processingTargets.has(target)) {
-        // Still dispatch without blocking other providers
-      }
-      processingTargets.add(target);
-      void executeBridgeJob(data).finally(() => {
-        processingTargets.delete(target);
+      // Strict per-tab FIFO serialization: never dispatch two jobs into the same tab concurrently
+      enqueueForTarget(target, async () => {
+        processingTargets.add(target);
+        try {
+          await executeBridgeJob(data);
+        } finally {
+          processingTargets.delete(target);
+        }
       });
     }
   } catch (_) {
@@ -283,6 +315,13 @@ chrome.alarms.onAlarm.addListener((alarm) => {
 
 chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
   (async () => {
+    if (message?.type === "BRIDGE_JOB_CHUNK" && message.job_id && message.delta) {
+      const target = (message.target || "gemini").toLowerCase();
+      void postBridgeChunk(message.job_id, message.delta, target);
+      sendResponse({ ok: true });
+      return;
+    }
+
     if (message?.type === "BRIDGE_JOB_RESULT" && message.job_id) {
       const target = (message.target || "gemini").toLowerCase();
       const responseText = message.response_text?.trim();

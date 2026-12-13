@@ -371,6 +371,72 @@ async def decompose_prompt(
     )
 
 
+def build_batched_cloud_prompt(cloud_tasks: list[Subtask]) -> str:
+    """Combine all cloud subtasks from a DAG into ONE structured prompt.
+
+    Prevents multiple concurrent jobs from colliding on a shared browser tab (e.g. Gemini)
+    while instructing the cloud model to answer each subtask in strict order.
+    """
+    if not cloud_tasks:
+        return ""
+    if len(cloud_tasks) == 1:
+        return cloud_tasks[0].abstract_query
+
+    lines = [
+        "Answer each of the following independent technical parts in strict order.",
+        "Begin each part with its exact Markdown heading (`### [t1]`, `### [t2]`, etc.):",
+        "",
+    ]
+    for st in cloud_tasks:
+        lines.append(f"### [{st.id}]")
+        lines.append(st.abstract_query)
+        lines.append("")
+    return "\n".join(lines).strip()
+
+
+def parse_batched_cloud_response(
+    response_text: str,
+    cloud_tasks: list[Subtask],
+) -> dict[str, str]:
+    """Split a batched cloud response back into per-subtask bodies by `### [tN]` headers."""
+    if not cloud_tasks:
+        return {}
+    clean = (response_text or "").strip()
+    if len(cloud_tasks) == 1:
+        return {cloud_tasks[0].id: clean}
+
+    id_pattern = "|".join(re.escape(st.id) for st in cloud_tasks)
+    header_re = re.compile(
+        rf"(?mi)^\s*(?:#{{1,6}}\s*|\*\*\s*)?\[({id_pattern})\](?:\s*\*\*)?\s*:?\s*$"
+    )
+    matches = list(header_re.finditer(clean))
+    if not matches:
+        # Model answered as one unified block without explicit [tN] tags — avoid duplicating it
+        return {cloud_tasks[0].id: clean}
+
+    sections: dict[str, str] = {}
+    for idx, match in enumerate(matches):
+        st_id = match.group(1)
+        start = match.end()
+        end = matches[idx + 1].start() if idx + 1 < len(matches) else len(clean)
+        body = clean[start:end].strip()
+        if body:
+            sections[st_id] = body
+    return sections
+
+
+def format_subtask_heading(st: Subtask, order_index: int) -> str:
+    """Return a clean user-facing Markdown heading (no raw `[t1 · bridge:gemini]` clutter)."""
+    lower = st.abstract_query.lower()
+    if st.id == "t0" or "privacy & operational checklist" in lower or "call-prep" in lower:
+        return "### Privacy & Operational Checklist"
+    if st.lane == "local" and any(
+        k in lower for k in ("summary", "executive", "slack", "email", "draft", "checklist")
+    ):
+        return "### Summary & Action Items"
+    return f"### Part {order_index}"
+
+
 async def execute_subtask_dag(
     raw_prompt: str,
     local_context: str = "",
@@ -379,7 +445,7 @@ async def execute_subtask_dag(
     use_llm_decomposer: bool = True,
     custom_terms: dict[str, str] | list[str] | None = None,
 ) -> DagExecutionResult:
-    """Decompose prompt and execute cloud subtasks concurrently + local subtasks behind Semaphore(1)."""
+    """Decompose prompt and execute ONE batched cloud job + local subtasks behind Semaphore(1)."""
     swap_before = get_swap_pageouts()
     max_pressure = get_memory_pressure_level()
 
@@ -395,33 +461,36 @@ async def execute_subtask_dag(
 
     local_tasks = [st for st in plan.subtasks if st.lane == "local"]
     cloud_tasks = [st for st in plan.subtasks if st.lane == "cloud"]
-    cloud_tokens_sent = sum(estimate_tokens(st.abstract_query) for st in cloud_tasks)
+    batched_cloud_prompt = build_batched_cloud_prompt(cloud_tasks)
+    cloud_tokens_sent = estimate_tokens(batched_cloud_prompt) if cloud_tasks else 0
 
     t_exec = time.perf_counter()
     outputs: dict[str, str] = {}
 
-    async def _run_cloud_subtask(st: Subtask) -> tuple[str, str]:
+    async def _run_batched_cloud() -> dict[str, str]:
+        if not cloud_tasks:
+            return {}
         try:
             if settings.MULTI_PROVIDER_FANOUT:
-                ans, label, _ = await cloud_client.complete_fanout(
+                ans, _, _ = await cloud_client.complete_fanout(
                     lane="CLOUD_HEAVY",
-                    sanitized_payload=st.abstract_query,
+                    sanitized_payload=batched_cloud_prompt,
                     temperature=temperature,
                     max_tokens=max_tokens,
                 )
             else:
-                ans, label, _ = await cloud_client.complete_sanitized(
+                ans, _, _ = await cloud_client.complete_sanitized(
                     lane="CLOUD_HEAVY",
-                    sanitized_payload=st.abstract_query,
+                    sanitized_payload=batched_cloud_prompt,
                     temperature=temperature,
                     max_tokens=max_tokens,
                 )
-            return st.id, f"**[{st.id} · {label}]**\n{ans}"
+            return parse_batched_cloud_response(ans, cloud_tasks)
         except CloudWatchdogError as exc:
-            return st.id, f"**[{st.id} · cloud timeout]** {exc}"
+            return {cloud_tasks[0].id: f"Cloud request timed out: {exc}"}
 
-    # 1. Fire all cloud subtasks concurrently (network I/O only — near-zero local RAM cost)
-    cloud_futures = [asyncio.create_task(_run_cloud_subtask(st)) for st in cloud_tasks]
+    # 1. Fire ONE batched cloud job (network I/O — zero tab collisions)
+    cloud_task_fut = asyncio.create_task(_run_batched_cloud()) if cloud_tasks else None
 
     # 2. Execute local subtasks strictly sequentially behind Semaphore(1) + memory pressure gate
     for st in local_tasks:
@@ -433,19 +502,25 @@ async def execute_subtask_dag(
                 temperature=temperature,
                 max_tokens=min(max_tokens, 384),
             )
-            outputs[st.id] = f"**[{st.id} · local on-device]**\n{ans}"
+            outputs[st.id] = ans.strip()
 
-    # 3. Await in-flight cloud subtasks
-    if cloud_futures:
-        for st_id, ans in await asyncio.gather(*cloud_futures):
-            outputs[st_id] = ans
+    # 3. Await the single batched cloud job
+    if cloud_task_fut is not None:
+        cloud_sections = await cloud_task_fut
+        outputs.update(cloud_sections)
 
     execute_ms = int(round((time.perf_counter() - t_exec) * 1000))
     max_pressure = max(max_pressure, get_memory_pressure_level())
 
-    # 4. Deterministic <1ms ordered merge + private vault restoration
+    # 4. Deterministic <1ms strict-order assembly (t1 -> t2 -> t3 -> t4) + vault restoration
     t_merge = time.perf_counter()
-    ordered_sections = [outputs[st.id] for st in plan.subtasks if st.id in outputs]
+    ordered_sections: list[str] = []
+    for idx, st in enumerate(plan.subtasks, start=1):
+        body = outputs.get(st.id, "").strip()
+        if not body:
+            continue
+        heading = format_subtask_heading(st, idx)
+        ordered_sections.append(f"{heading}\n\n{body}")
     merged = fast_rehydrate_text("\n\n---\n\n".join(ordered_sections), plan.vault)
     merge_ms = int(round((time.perf_counter() - t_merge) * 1000))
 

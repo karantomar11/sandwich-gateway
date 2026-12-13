@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import re
+from collections.abc import AsyncIterator
 from typing import Literal
 
 import httpx
@@ -217,6 +218,59 @@ class CloudInferenceClient:
             temperature=temperature,
             max_tokens=max_tokens,
         )
+
+    async def stream_sanitized(
+        self,
+        lane: CloudLane,
+        sanitized_payload: str,
+        temperature: float = 0.2,
+        max_tokens: int = 1024,
+    ) -> AsyncIterator[tuple[str, str, str]]:
+        """Stream `(delta, engine_label, transport_used)` live from Chrome Bridge or API.
+
+        When `CLOUD_TRANSPORT == "bridge"`, yields incremental text deltas as the
+        Chrome Extension streams chunks via `POST /bridge/chunk`. Falls back to the
+        cloud API if the bridge times out and an API key is configured.
+        """
+        if settings.CLOUD_TRANSPORT == "bridge":
+            transport_tag = f"bridge:{settings.BRIDGE_TARGET}"
+            streamed_any = False
+            try:
+                async for delta, label in chrome_bridge.submit_and_stream(
+                    sanitized_payload=sanitized_payload,
+                    lane=lane,
+                    target=settings.BRIDGE_TARGET,
+                    timeout_seconds=settings.BRIDGE_TIMEOUT_SECONDS,
+                ):
+                    streamed_any = True
+                    yield delta, label, transport_tag
+                return
+            except BridgeTimeoutError as exc:
+                if streamed_any:
+                    raise CloudWatchdogError(str(exc), diagnostic=exc.diagnostic) from exc
+                logger.warning(
+                    "Chrome Bridge stream failed (%s); attempting cloud API fallback if configured.",
+                    exc,
+                )
+                _, _, api_key = self._lane_config(lane)
+                if api_key:
+                    content, label, _ = await self._complete_via_api(
+                        lane=lane,
+                        sanitized_payload=sanitized_payload,
+                        temperature=temperature,
+                        max_tokens=max_tokens,
+                    )
+                    yield content, label, "api_fallback"
+                    return
+                raise CloudWatchdogError(str(exc), diagnostic=exc.diagnostic) from exc
+
+        content, label, transport = await self._complete_via_api(
+            lane=lane,
+            sanitized_payload=sanitized_payload,
+            temperature=temperature,
+            max_tokens=max_tokens,
+        )
+        yield content, label, transport
 
     async def complete_fanout(
         self,

@@ -191,6 +191,14 @@ class BridgeJobPayload(BaseModel):
     status: Literal["job_available", "idle"] = "idle"
 
 
+class BridgeChunkRequest(BaseModel):
+    """Incremental streaming text delta posted via POST /bridge/chunk."""
+
+    job_id: str
+    delta: str
+    provider: str | None = None
+
+
 class BridgeResultRequest(BaseModel):
     """Result posted back by the Chrome Extension worker via POST /bridge/result."""
 

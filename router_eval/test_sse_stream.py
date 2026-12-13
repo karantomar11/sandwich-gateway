@@ -196,9 +196,10 @@ def test_geneva_helvetiamesh_not_trapped_local_and_splits_2c_1l() -> None:
 
     cloud_queries_seen: list[str] = []
 
-    async def fake_cloud_complete(lane, sanitized_payload, **_kwargs):
+    async def fake_cloud_stream(lane, sanitized_payload, **_kwargs):
         cloud_queries_seen.append(sanitized_payload)
-        return f"Cloud answer for {lane}", "bridge:gemini", "bridge:gemini"
+        yield f"### [t1]\nCloud answer 1 for {lane}\n\n", "bridge:gemini", "bridge:gemini"
+        yield f"### [t2]\nCloud answer 2 for {lane}", "bridge:gemini", "bridge:gemini"
 
     orig_decomposer = settings.USE_SUBTASK_DECOMPOSER
     orig_scrub_mode = settings.SCRUB_MODE
@@ -212,7 +213,7 @@ def test_geneva_helvetiamesh_not_trapped_local_and_splits_2c_1l() -> None:
         with (
             patch("router.sandwich.evaluate_route", new=AsyncMock(return_value=false_local_kev)),
             patch("router.sandwich.local_client.stream_generate", new=fake_local_stream),
-            patch("router.sandwich.cloud_client.complete_sanitized", new=fake_cloud_complete),
+            patch("router.sandwich.cloud_client.stream_sanitized", new=fake_cloud_stream),
             TestClient(app) as client,
         ):
             with client.stream(
@@ -241,7 +242,8 @@ def test_geneva_helvetiamesh_not_trapped_local_and_splits_2c_1l() -> None:
         # Must NOT stay LOCAL_ONLY; must escalate into 2C / 1L DAG
         assert pi["kev_decision"]["route"] == "CLOUD_HEAVY", pi["kev_decision"]
         assert pi["subtask_split"] == "2C / 1L", pi["subtask_split"]
-        assert len(cloud_queries_seen) == 2, cloud_queries_seen
+        assert len(cloud_queries_seen) == 1, cloud_queries_seen
+        assert "### [t1]" in cloud_queries_seen[0] and "### [t2]" in cloud_queries_seen[0]
 
         outbound = "\n".join(cloud_queries_seen)
         for forbidden in (

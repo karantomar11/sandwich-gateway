@@ -104,7 +104,7 @@
     },
   };
 
-  const PERIODIC_CHECK_MS = 500;
+  const PERIODIC_CHECK_MS = 180;
   const STABILITY_DEBOUNCE_MS = 2500;
   const HARD_MAX_WAIT_MS = 85000; // Matches backend 90s BRIDGE_TIMEOUT_SECONDS
   const SEND_DELAY_MS = 250;
@@ -151,9 +151,75 @@
     return [];
   }
 
+  const BLOCK_TAGS = new Set([
+    "P", "DIV", "H1", "H2", "H3", "H4", "H5", "H6",
+    "LI", "PRE", "TR", "BLOCKQUOTE", "SECTION", "ARTICLE", "HR",
+  ]);
+
+  function serializeBlockText(root) {
+    const parts = [];
+    const walk = (el) => {
+      if (!el) return;
+      if (el.nodeType === 3) {
+        // Text node
+        parts.push(el.nodeValue || "");
+        return;
+      }
+      if (el.nodeType !== 1) return;
+      const tag = (el.tagName || "").toUpperCase();
+      if (tag === "BR") {
+        parts.push("\n");
+        return;
+      }
+      if (tag === "SCRIPT" || tag === "STYLE") return;
+      const isBlock = BLOCK_TAGS.has(tag);
+      if (isBlock && parts.length > 0 && !parts[parts.length - 1].endsWith("\n")) {
+        parts.push("\n");
+      }
+      for (const child of el.childNodes) {
+        walk(child);
+      }
+      if (isBlock && parts.length > 0 && !parts[parts.length - 1].endsWith("\n")) {
+        parts.push("\n");
+      }
+    };
+    walk(root);
+    return parts.join("").replace(/\r\n/g, "\n").replace(/\n{3,}/g, "\n\n").trim();
+  }
+
   function extractCleanText(node) {
     if (!node) return "";
-    return (node.innerText || node.textContent || "").trim();
+    if (typeof node.cloneNode !== "function" || typeof node.querySelector !== "function") {
+      return (node.innerText || node.textContent || "").trim();
+    }
+
+    const hasMathOrHidden = Boolean(
+      node.querySelector(".katex-mathml, mjx-assistive-mml, .katex, .sr-only, .cdk-visually-hidden")
+    );
+    if (!hasMathOrHidden) {
+      return (node.innerText || node.textContent || "").trim();
+    }
+
+    // Clone so we never mutate the live provider DOM or trigger MutationObserver loops
+    const clone = node.cloneNode(true);
+    const hiddenMath = clone.querySelectorAll(
+      ".katex-mathml, mjx-assistive-mml, annotation, .sr-only, .cdk-visually-hidden"
+    );
+    hiddenMath.forEach((el) => el.remove());
+
+    // Collapse stacked vertical spans inside .katex-html into clean single-line inline math
+    const katexVisible = clone.querySelectorAll(".katex-html, .katex");
+    katexVisible.forEach((el) => {
+      const singleLine = (el.textContent || "")
+        .replace(/\s*\n+\s*/g, " ")
+        .replace(/\s{2,}/g, " ")
+        .trim();
+      if (singleLine) {
+        el.textContent = singleLine;
+      }
+    });
+
+    return serializeBlockText(clone);
   }
 
   function sleep(ms) {
@@ -223,11 +289,23 @@
     );
   }
 
-  function waitForStableReply(provider, baselineCount, baselineLastText) {
+  function waitForStableReply(provider, baselineCount, baselineLastText, onChunk) {
     return new Promise((resolve) => {
       let lastSeenText = "";
+      let lastSentText = "";
       let lastChangeAt = 0;
       let finished = false;
+
+      const emitDeltaIfGrown = (latestText) => {
+        if (typeof onChunk !== "function" || !latestText) return;
+        if (latestText.length > lastSentText.length && latestText.startsWith(lastSentText)) {
+          const delta = latestText.slice(lastSentText.length);
+          lastSentText = latestText;
+          if (delta) {
+            onChunk(delta);
+          }
+        }
+      };
 
       const finish = (text) => {
         if (finished) return;
@@ -235,7 +313,9 @@
         observer.disconnect();
         clearInterval(periodicTimer);
         clearTimeout(hardCapTimer);
-        resolve((text || "").trim());
+        const finalClean = (text || "").trim();
+        emitDeltaIfGrown(finalClean);
+        resolve(finalClean);
       };
 
       const checkLatest = () => {
@@ -253,6 +333,7 @@
         if (latestText !== lastSeenText) {
           lastSeenText = latestText;
           lastChangeAt = now;
+          emitDeltaIfGrown(latestText);
           return;
         }
 
@@ -313,7 +394,25 @@
     await sleep(SEND_DELAY_MS);
     triggerSend(provider, editor);
 
-    const replyText = await waitForStableReply(provider, baselineCount, baselineLastText);
+    const replyText = await waitForStableReply(
+      provider,
+      baselineCount,
+      baselineLastText,
+      (delta) => {
+        try {
+          chrome.runtime
+            .sendMessage({
+              type: "BRIDGE_JOB_CHUNK",
+              job_id: message.job_id,
+              target: provider,
+              delta,
+            })
+            .catch(() => {});
+        } catch (_) {
+          // Ignore transient SW wakeups during chunk streaming
+        }
+      }
+    );
     const payload = {
       job_id: message.job_id,
       target: provider,
